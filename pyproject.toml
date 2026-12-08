@@ -1,0 +1,18 @@
+[project]
+name = "rlmpc"
+version = "0.1.0"
+description = "IntMPC (Brito et al., T-ITS 2022): ramp merging (single and multi-regime) and unprotected left turn on highway-env roads"
+requires-python = ">=3.11"
+dependencies = [
+    "casadi>=3.8.2",
+    "highway-env>=1.12.1",
+    "matplotlib>=3.11.2",
+    "numpy>=2.4.6",
+    "pillow>=10",
+    "pytest>=9.2.0",
+    "scipy>=1.17.1",
+    "torch>=2.15.0",
+]
+
+[tool.uv]
+package = false

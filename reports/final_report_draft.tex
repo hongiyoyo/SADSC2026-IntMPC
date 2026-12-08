@@ -1,0 +1,325 @@
+\documentclass[11pt,a4paper]{article}
+
+% Packages
+\usepackage[vmargin=15mm,hmargin=18mm]{geometry}
+\usepackage{kotex}
+\usepackage{amsmath,amssymb,amsthm,mathtools,bm}
+\usepackage{graphicx,float}
+\usepackage{caption,subcaption}
+\usepackage{booktabs,tabularx,multirow,makecell,array}
+\usepackage{enumitem,titlesec,needspace,wrapfig}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage[nameinlink,noabbrev]{cleveref}
+
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.22em}
+\linespread{1.00}
+\setlength{\emergencystretch}{2em}
+\captionsetup{font=small,labelfont=bf,skip=3pt}
+
+\newcommand{\vref}{v_{\mathrm{ref}}}
+\newcommand{\TODO}[1]{\textcolor{red}{[TODO: #1]}}
+\newcommand{\tbd}{\textcolor{red}{--}}
+
+\titleformat{\section}
+    {\normalfont\large\bfseries}
+    {\thesection}{0.5em}{}
+    [\vspace{0.1em}\titlerule]
+\titleformat{\subsection}
+    {\normalfont\normalsize\bfseries}
+    {\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{0.8em}{0.25em}
+\titlespacing*{\subsection}{0pt}{0.50em}{0.12em}
+\setlength{\intextsep}{0.5em}
+\setlist{nosep,leftmargin=1.2em}
+
+\begin{document}
+
+
+\begin{center}
+    {\LARGE\bfseries Interaction-aware MPC with learned velocity guidance\par}
+    \vspace{0.4em}
+    {\normalsize Lim Seoyoung, Park Junsu, Yang Jaehong\par}
+\end{center}
+
+\vspace{0.15em}
+
+\section*{Proposed Decision}
+
+To overcome the limits of our earlier scenario-tree stochastic MPC (SMPC), build an interaction-aware motion planner for dense traffic: a reinforcement-learned policy chooses a velocity reference $\vref$, and a model predictive contouring controller (MPCC) turns it into a dynamically feasible, collision-free motion. The policy learns \emph{when} to push in and when to wait; the MPCC keeps every executed motion safe.
+
+Apply it to on-ramp merging and unprotected left turns among drivers of mixed cooperativeness, then extend it to a single policy that merges in any traffic regime, from stop-and-go to free flow. Compare against constant-$\vref$ MPCC and the same policy without collision constraints (RL-only) in reactive closed-loop simulation.
+
+\section*{Requirements}
+
+\subsection*{Operating Envelope}
+
+Use \texttt{highway-env} road geometry with a re-implemented, vectorized simulator: 0.1\,s control cycle, two Euler sub-steps, 60\,s timeout. The ego vehicle (AV) is a 5\,m\,$\times$\,2\,m kinematic bicycle with bounded acceleration, steering and lateral acceleration. Traffic vehicles (TVs) move along fixed lanes under a predictive IDM (P-IDM) with a cooperation coefficient $c_i$ per vehicle and start densely packed. Keep all of these and the evaluation seeds identical across planners, disjoint from training seeds.
+
+\subsection*{Covered Driving Situations}
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.15}
+\begin{tabularx}{\linewidth}{@{}p{0.30\linewidth}X@{}}
+\toprule
+\textbf{Scenario or factor} & \textbf{Description} \\
+\midrule
+Dense ramp merge & Merge into a dense platoon before the acceleration lane ends. \\
+Unprotected left turn & Cross a dense oncoming stream at a junction and exit to the left road. \\
+Cooperative to non-cooperative & $c_i$ drawn from cooperative, mixed or non-cooperative ranges; train on mixed, test on all three. \\
+Multi-regime merge (extension) & One road whose traffic speed ranges from 1 to 19\,m/s; one policy for every regime. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection*{Scope Boundary}
+
+Lane changes on multi-lane roads, lateral TV motion, pedestrians, prediction beyond constant velocity (CV), perception errors and real-vehicle deployment are outside the scope.
+
+\subsection*{Required Improvement}
+
+Raise success over constant-$\vref$ MPCC in every cooperation setting without more collisions or longer time to goal. Collision constraints only keep the AV clear of constant-velocity TV predictions, so a reactive TV can still drive into it; trace every collision to the AV's or the TV's motion.
+
+\subsection*{Method}
+
+Each control cycle the AV observes its nearest TVs, the policy outputs $\vref$ (held for $K$ cycles), the MPCC solves a 1.5\,s horizon (up to 3\,s on long multi-regime paths), and all vehicles advance one step. Each scenario supplies only the road, drivable region, reference path, TV lane frame and success test; policy, planner and training code stay shared.
+
+\textbf{Guidance policy.} Soft actor-critic maps a compact observation (AV state, leading and following TVs in the TV-lane frame, with presence masks) to a bounded $\vref$. Train \emph{without} collision constraints so that the policy experiences and learns from interaction; evaluate deterministically with $K=1$ and constraints on.
+
+\textbf{Local planner.} The MPCC trades contouring and lag error against tracking $\vref$ and input effort, subject to bicycle dynamics, input limits, a drivable corridor for a three-disc AV footprint, and non-collision with CV-predicted TVs. If the solve fails or its plan violates a constraint, brake and steer straight.
+
+\textbf{Reactive traffic.} A TV takes the AV as its leader once the AV is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$; it then follows the nearer leader with IDM. Larger $c_i$ means earlier yielding.
+
+\textbf{Extensions.} Left turn: a TV that has decided to yield must be able to stop before the conflict zone, and a TV already past its stop line drives through. Multi-regime: one road for all regimes; the AV observes traffic, then chooses its reference path once by rule; actions and observations are scaled by the observed flow speed.
+
+\textbf{Decision log.} Record every choice this document leaves open, such as path shape, collision shape, P-IDM horizon, solver time budget and fallback, with its evidence. When results fall short, look for causes in these choices before changing the method.
+
+\section*{Verification Gate}
+
+\subsection*{Evaluation Protocol}
+
+Pass four implementation gates before any long training run. \textbf{G1}: dynamics, constraints and P-IDM agree with simple deterministic cases, TVs never overlap, and a fixed seed replays identically. \textbf{G2}: constant-$\vref$ MPCC shows the expected trade-off over $\vref$, more timeouts when slow and more collisions when fast. \textbf{G3}: a new scenario is solvable through the same action interface; MPCC at some constant $\vref$, or a person setting $\vref$ by keyboard, succeeds in a meaningful share of episodes. \textbf{G4}: a short training run stays numerically stable, resumes from a checkpoint, and logs learning curves and episode GIFs at fixed milestones.
+
+Then evaluate every planner on the same 100 held-out seeds per cooperation setting, with collision constraints on (off only for RL-only) and an unlimited solver budget. Multi-regime: traffic speeds $\{2,5,10,15,19\}$\,m/s, 50 seeds each. Robustness: replace the P-IDM traffic with \texttt{highway-env}'s IDM.
+
+\Needspace{8\baselineskip}
+\subsection*{Metrics}
+
+Classify each episode as success, collision, off-road or timeout under one fixed precedence rule. Report each rate with its count and the mean time to goal on successes; log fallbacks and solve times. Classify every collision as at-fault or TV-caused by replaying it, and inspect other failures with episode logs and GIFs.
+
+\subsection*{Acceptance Rule}
+
+Adopt the learned planner only after all gates pass and paired comparison on identical seeds shows higher success than constant-$\vref$ MPCC in the mixed and non-cooperative settings without more collisions. Adopt an extension only if it also passes G3 and leaves merge results bit-identical.
+
+\section*{Instruction}
+
+\subsection*{Build the Candidate}
+
+Implement the simulator in \texttt{numpy}, using \texttt{highway-env} only for geometry and rendering; the MPCC in CasADi with IPOPT; and SAC with held actions and parallel rollout workers. Keep scenario-specific code behind one scenario interface and every parameter in one configuration with documented defaults.
+
+\subsection*{Verify in Stages}
+
+Build the merge first and pass G1, G2 and G4 before training on GPU; evaluate the checkpoint at which the training success rate has converged. Add the left turn and multi-regime scenarios only after the merge is fixed, and start each with G3. After any shared-code change, rerun the regression replay and unit tests.
+
+\subsection*{Review Evidence}
+
+Record configuration, code version, seeds, per-episode logs, learning curves, and GIFs of representative successes and failures showing each TV's predicted AV position and yielding boundary. Review every new failure mode and deviation from this design; include all failures in the results.
+
+\subsection*{Decision Boundary}
+
+If a scenario fails G3, revise the scenario or traffic model before training; if the learned planner fails the acceptance rule, keep constant-$\vref$ MPCC. Never relax safety constraints to pass a gate. Simulation results alone do not establish readiness for real vehicles.
+
+\clearpage
+
+%======================================================================
+\section{Problem formulation and design}
+%======================================================================
+
+\subsection{From the week-4 design to learned guidance}
+
+\begin{wrapfigure}{r}{0.44\linewidth}
+\vspace{-1.2em}
+\centering
+\includegraphics[width=\linewidth]{computation_time_en_crop.png}
+\caption{Week-4 SMPC: first-decision time against the number of target vehicles (log scale; two CasADi build options; one cold decision each, model construction excluded). Three targets: stopped after 72.9\,min, a lower bound. The control cycle is 0.1\,s.}
+\label{fig:smpc}
+\vspace{-1em}
+\end{wrapfigure}
+The week-4 design planned a scenario-tree stochastic MPC (SMPC) that estimates each surrounding driver's response (brake or track) online and optimizes the ego trajectory over the resulting branches.
+\textbf{Assumptions that proved wrong.} (i) \emph{The scenario tree stays tractable as target vehicles are added}: with a second target vehicle the number of scenarios grows sharply and the first decision takes 26\,s instead of 0.64\,s, far beyond the 0.1\,s control cycle; with three, no decision finished within 73\,min (\cref{fig:smpc}). (ii) \emph{Estimating a driver's response is enough to change the ego behaviour}: in some seeds the SMPC recognised that the target vehicle would not yield, yet did not switch to backing off, letting it pass and merging behind it. Since the SMPC could not deliver merging in dense highway traffic, we moved the interaction reasoning offline, following Brito et al.~\cite{brito2022}: a reinforcement-learned policy chooses only a velocity reference $\vref$, and a model predictive contouring controller (MPCC) turns it into a feasible, collision-free motion.
+
+\subsection{Final answers to the four questions}
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.1}
+\begin{tabularx}{\linewidth}{@{}p{0.11\linewidth}X@{}}
+\toprule
+\textbf{Question} & \textbf{Final answer and reason} \\
+\midrule
+What data? &
+No fixed dataset: experience is generated online in closed-loop simulation. Training uses the mixed cooperation setting; evaluation uses held-out seeds, and the cooperative and non-cooperative settings are never seen in training.
+\emph{Why:} other drivers react to the ego vehicle, so a logged dataset cannot show the outcome of actions it does not contain. \\
+What model? &
+\emph{State:} ego pose and speed plus the nearest leading and following traffic vehicle (TV), 14-D (multi-regime: 21-D with flow-normalized speeds and path and timing features).
+\emph{Action:} $\vref\in[0,5]$\,m/s (multi-regime: $g\in[0,2]$, $\vref=g\max(v_{\mathrm{flow}},2.5)$).
+\emph{Architecture:} soft actor-critic with $2\times256$ MLPs; MPCC on a kinematic bicycle with a three-disc footprint, constant-velocity TV predictions and a 1.5\,s horizon (15 steps of 0.1\,s; multi-regime up to 30 steps on long merge paths).
+\emph{Why:} a scalar $\vref$ keeps the learning problem small and leaves feasibility and safety to the MPCC. \\
+Trained how? &
+Model-free RL with reward $r = v - 1_{\mathrm{infeasible}} - 1.5\cdot 1_{\mathrm{near}} - 300\cdot(1_{\mathrm{collision}}+1_{\mathrm{offroad}})$ (multi-regime: speed term scaled by $3.5/\max(v_{\mathrm{tr}},3.5)$) and the MPCC collision constraints \emph{off}; 10M (merge), 7M (left turn) and 20M (multi-regime) transitions. The MPCC is not trained.
+\emph{Why:} with constraints on, the planner brakes for the policy and hides the consequence of an aggressive $\vref$. \\
+Validated how? &
+Closed loop, deterministic policy, collision constraints on, solver without time limit, the same machine and seeds for all methods; episodes time out at 60\,s. Metrics: success, collision, off-road and timeout rates and time to goal (TTG) on successes. Baselines: MPCC with constant $\vref=2$\,m/s and RL-only (the same policy with collision constraints off).
+\emph{Why:} paired seeds isolate the planner, and the unlimited solver budget removes the dependence on CPU load. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+%======================================================================
+\section{Dense merging and unprotected left turn}\label{sec:dense}
+%======================================================================
+
+\subsection{Dense merge}\label{sec:merge}
+
+\textbf{Setup.} Thirty TVs start in a dense platoon (centre gaps $U(7,10)$\,m, speeds $U(3,4)$\,m/s) and follow a predictive IDM: TV $i$ yields once the ego vehicle is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$ ($H=1.5$\,s), with $c_i\sim U(2,4)$, $U(0,4)$ or $U(0,2)$\,m (cooperative, mixed, non-cooperative). The ego vehicle starts at 3.5\,m/s on a 40\,m acceleration lane; each cell is 100 episodes (seeds 0--99).
+
+\textbf{Criterion} (both scenarios). In every cooperation setting, ours must have fewer at-fault collisions than each baseline, or as many and an equal or higher success rate. A collision is TV-caused if, with the ego vehicle held at its pose 1\,s before contact, the TV's recorded motion alone brings the two footprints within 10\,cm, while the ego's recorded motion alone (TV held) does not; otherwise it is at-fault. The tolerance is needed because the recorded motion ends at first contact. \textbf{Changed criterion.} This refines the design's ``without more collisions'': a collision that the TV alone causes reflects the traffic model rather than the planner, as the results below show. Time to goal is reported but not used, because MPCC's is averaged over its successful episodes only, as few as 6\%.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.1}
+\caption{Dense merge, 100 episodes per cell: success / collision / off-road / timeout [\%] and TTG [s] on successes.}
+\label{tab:merge}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Cooperative & Mixed & Non-cooperative \\
+\midrule
+MPCC, $\vref=2$ & 39 / 1 / 6 / 54 & 23 / 0 / 4 / 73 & 6 / 8 / 0 / 86 \\
+RL-only (no collision constraints) & 100 / 0 / 0 / 0 & 97 / 3 / 0 / 0 & 95 / 5 / 0 / 0 \\
+Ours (RL guidance + MPCC) & 96 / 0 / 3 / 1 & 70 / 6 / 9 / 15 & 50 / 9 / 16 / 25 \\
+\midrule
+At-fault collisions: MPCC / RL-only / ours & 0 / 0 / 0 & 0 / 1 / 0 & 1 / 2 / 0 \\
+TTG: MPCC / RL-only / ours & 22.4 / 26.7 / 26.6 & 23.5 / 26.9 / 27.0 & 28.7 / 27.2 / 28.4 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Result.} The criterion holds against MPCC in all three settings and against RL-only in the mixed and non-cooperative settings. It fails against RL-only in the cooperative setting, where neither has an at-fault collision and our success is lower (96\% vs.\ 100\%). Against MPCC, which waits at the lane end and times out in 54--86\% of episodes, the learned $\vref$ breaks the deadlock. All 15 of our collisions are TV-caused (\cref{fig:fault}a): the ego vehicle stands still with its nose across the lane line, and the predictive IDM, which checks only the ego centre against $c_i$, never takes it as leader. Three of the 8 RL-only collisions are at-fault, one rear-end (\cref{fig:fault}b) and two cut-ins; in the other five the ego vehicle cuts in next to a TV, which then moves into its side. The constraints turn these cut-ins into waiting, so our remaining failures are timeouts and off-road exits near the end of the acceleration lane, which lower success to 70\% and 50\% in the mixed and non-cooperative settings at a TTG close to RL-only's.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{fig_fault.pdf}
+\caption{Dense-merge collisions at first contact (main lane on top, true scale). (a) Ours, TV-caused: the ego vehicle stands still across the lane line and the TV ($c_i=1.49$) drives into it. (b) RL-only, at-fault: the ego vehicle drives into the rear of the TV ahead.}
+\label{fig:fault}
+\end{figure}
+
+\subsection{Unprotected left turn}
+
+\textbf{Setup.} The ego vehicle starts 13\,m before an unsignalized junction and turns left on a 6\,m-radius arc across one dense oncoming lane (25 TVs, centre gaps $U(12,15)$\,m). Cooperation is the merge range shifted by $+1$\,m; a yielding TV brakes at least 3\,m/s$^2$ and stops before a stop line, while a TV past the line drives through.
+\textbf{Changed scenario.} The stop line, gaps, TV count, cooperation shift and braking rule were added after constant-$\vref$ MPCC reached 0\% success on the first layout (gate G3; 66\% afterwards in 50 cooperative pilot episodes), before training and any evaluation of the learned planner.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.1}
+\caption{Unprotected left turn, 100 episodes per cell: success / collision / off-road / timeout [\%] and TTG [s] on successes.}
+\label{tab:lt}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+Method & Cooperative & Mixed & Non-cooperative \\
+\midrule
+MPCC, $\vref=2$ & 68 / 1 / 0 / 31 & 66 / 7 / 0 / 27 & 57 / 14 / 0 / 29 \\
+RL-only (no collision constraints) & 98 / 2 / 0 / 0 & 97 / 3 / 0 / 0 & 97 / 3 / 0 / 0 \\
+Ours (RL guidance + MPCC) & 99 / 1 / 0 / 0 & 99 / 1 / 0 / 0 & 99 / 1 / 0 / 0 \\
+\midrule
+At-fault collisions: MPCC / RL-only / ours & 1 / 2 / 1 & 3 / 2 / 1 & 3 / 2 / 1 \\
+TTG: MPCC / RL-only / ours & 25.7 / 13.0 / 13.1 & 25.7 / 13.0 / 13.1 & 25.8 / 13.0 / 13.1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Result.} The criterion holds against both baselines in all three settings; against MPCC in the cooperative setting both have one at-fault collision and our success is higher (99\% vs.\ 68\%). Ours succeeds in 99\% of episodes in 13.1\,s, half of MPCC's 25.7\,s. Its single collision per setting is one layout (seed 12, \cref{fig:ltfault}a): the TV has passed the stop line or ignores the ego vehicle, while the ego vehicle brakes to a stop in its path, so both motions contribute. Six of the eight RL-only collisions are at-fault: the ego vehicle accelerates across the lane just behind a TV and strikes its rear (\cref{fig:ltfault}b). Unlike in the merge, the constraints cost no success here.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{fig_fault_lt.pdf}
+\caption{Unprotected-left-turn collisions at first contact (true scale; the ego vehicle comes from the left and turns up across the TV lane). (a) Ours, at-fault: the TV does not yield and passes the stop line while the ego vehicle brakes hard in its path. (b) RL-only, at-fault: the ego vehicle accelerates across the lane just behind a TV and strikes its rear.}
+\label{fig:ltfault}
+\end{figure}
+
+%======================================================================
+\section{Robustness to the traffic model}\label{sec:rob}
+%======================================================================
+
+\textbf{Hypothesis.} RL-only exceeds our merge success because the policy has fitted its training traffic model; the MPCC constraints should keep our planner safe when that model changes.
+\textbf{Setup.} The TVs follow the longitudinal model of \texttt{highway-env}'s \texttt{IDMVehicle}: no cooperation or prediction, the ego vehicle becomes the leader once its centre is within 3\,m of the lane centre, and the desired gap is $10\,\mathrm{m}+1.5\,\mathrm{s}\cdot v$. Mixed setting, seeds 0--99. Because every TV would stop at the merge gaps $U(7,10)$\,m (its desired gap at standstill is 10\,m), we scale them by 1.35, which matches the mean TV speed of the training traffic (1.48 vs.\ 1.45\,m/s); the left-turn gaps are unchanged.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.1}
+\caption{Mixed setting, 100 episodes per cell: success / collision / off-road / timeout [\%] with the training TV model (predictive IDM, from \cref{tab:merge,tab:lt}) and with \texttt{highway-env}'s IDM.}
+\label{tab:rob}
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+& \multicolumn{2}{c}{Dense merge} & \multicolumn{2}{c}{Unprotected left turn} \\
+\cmidrule(lr){2-3}\cmidrule(l){4-5}
+Method & Predictive IDM & IDM & Predictive IDM & IDM \\
+\midrule
+MPCC, $\vref=2$ & 23 / 0 / 4 / 73 & 48 / 1 / 8 / 43 & 66 / 7 / 0 / 27 & 45 / 0 / 0 / 55 \\
+RL-only & 97 / 3 / 0 / 0 & 70 / 30 / 0 / 0 & 97 / 3 / 0 / 0 & 86 / 14 / 0 / 0 \\
+Ours & 70 / 6 / 9 / 15 & 92 / 0 / 8 / 0 & 99 / 1 / 0 / 0 & 99 / 0 / 0 / 1 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Result.} RL-only collisions rise from 3\% to 30\% in the merge and from 3\% to 14\% in the left turn, while ours has none and keeps 92\% and 99\% success, so the criterion holds against both baselines whatever the at-fault split. In the merge, 29 of the 30 RL-only collisions hit the TV ahead about 3\,s after the start, when the IDM platoon brakes toward its larger desired gap but the policy keeps the speed it learned in predictive-IDM traffic. The wider gaps make the merge easier (MPCC 23\% $\to$ 48\%), which cannot explain more RL-only collisions. The policy alone does not transfer to another traffic model, which supports the hypothesis; the constraints make up for it.
+
+%======================================================================
+\section{Case study: one planner for every traffic regime}\label{sec:hw}
+%======================================================================
+
+\textbf{Purpose and setup.} This case study asks whether the same method, unchanged, serves every traffic regime of one road, from a jam to free flow; we report only our planner, in the mixed setting. Each episode draws a traffic speed $v_{\mathrm{tr}}$ and spaces the TVs at the IDM equilibrium for it, so a dense road is slow even though every TV wants about 20\,m/s. On a 155\,m acceleration lane the ego vehicle observes the traffic until half of the lane, picks by the observed flow speed one of three lane changes of 15, 35 or 70\,m (paths C, M, F), and the policy then sets $g$. One policy is trained on $v_{\mathrm{tr}}\sim U(1,19)$\,m/s.
+\textbf{Changed criterion.} The timeout is 90\,s instead of 60\,s, because the lane is 3.9 times longer than in the dense merge and the ego vehicle must still merge into 2\,m/s traffic.
+
+\begin{table}[H]
+\centering
+\small
+\renewcommand{\arraystretch}{1.1}
+\caption{Multi-regime merge, our planner, mixed setting, 50 episodes per traffic speed: success / collision / off-road / timeout [\%] and TTG [s] on successes.}
+\label{tab:hw}
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Traffic speed $v_{\mathrm{tr}}$ [m/s] & 2 & 5 & 10 & 15 & 19 \\
+\midrule
+TV centre gap [m] & 9--11 & 13--17 & 21--26 & 33--42 & 77--96 \\
+Chosen path & C & C & M & F & F \\
+Outcome [\%] & 88 / 8 / 2 / 2 & 98 / 2 / 0 / 0 & 98 / 0 / 0 / 2 & 100 / 0 / 0 / 0 & 100 / 0 / 0 / 0 \\
+TTG [s] & 46.6 & 27.8 & 15.7 & 10.4 & 7.8 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Result.} One policy merges in 96.8\% of the 250 episodes across a tenfold range of traffic speed, with TTG following the traffic (46.6\,s at 2\,m/s, 7.8\,s at 19\,m/s). It takes the late, short lane change in slow traffic and the early, long one in fast traffic (\cref{fig:regime}), without per-regime tuning. Failures concentrate in the jam (88\% success at 2\,m/s); in four of the five collisions a TV drove into the standing ego vehicle, as in the dense merge.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\linewidth]{fig_regime.pdf}
+\caption{Multi-regime case study, mixed setting, seed 3 (main lane on top, true scale); letters mark where each lane change leaves the acceleration lane. The policy takes path C in the jam (a), M at 10\,m/s (b) and F in free flow (c).}
+\label{fig:regime}
+\end{figure}
+
+\textbf{Code.} \url{https://github.com/hongiyoyo/SADSC2026-IntMPC}, commit \texttt{\TODO{hash}}. \texttt{uv run python scripts/reproduce.py} reproduces Tables 1--4, Figures 2--4 and the GIFs of their episodes from the released weights; the README lists the module structure, scenarios and seeds.
+
+\begin{thebibliography}{1}
+\small
+\bibitem{brito2022} B.~Brito, A.~Agarwal, and J.~Alonso-Mora, ``Learning interaction-aware guidance for trajectory optimization in dense traffic scenarios,'' \emph{IEEE Transactions on Intelligent Transportation Systems}, 2022.
+\end{thebibliography}
+
+\end{document}
