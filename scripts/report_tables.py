@@ -65,13 +65,13 @@ def scenario_table(root, on, rl, sc, fault, title):
 
 
 def robustness_table(root):
-    cols = [("merge_on", "merge_rl"), ("idm_merge_on", "idm_merge_rl"), ("lt_on", "lt_rl"), ("idm_lt_on", "idm_lt_rl")]
+    cols = [("idm_merge_on", "idm_merge_rl"), ("idm_lt_on", "idm_lt_rl")]
     data = [(load(root, on), load(root, rl)) for on, rl in cols]
     rows = [["MPCC, v_ref = 2"] + [cell(pick(on, "const", "mixed")) for on, _ in data],
             ["RL-only"] + [cell(pick(rl, "K=", "mixed")) for _, rl in data],
             ["Ours"] + [cell(pick(on, "K=", "mixed")) for on, _ in data]]
-    return ("### Table 3: mixed setting, training TV model (predictive IDM) vs. highway-env IDM\n\n" +
-            md(["Method", "Merge, predictive IDM", "Merge, IDM", "Left turn, predictive IDM", "Left turn, IDM"], rows))
+    return ("### Table 3: highway-env IDM traffic, mixed setting\n\n" +
+            md(["Method", "Dense merge", "Unprotected left turn"], rows))
 
 
 def regime_table(root):

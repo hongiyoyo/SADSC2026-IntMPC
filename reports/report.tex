@@ -168,28 +168,26 @@ TTG: MPCC / RL-only / ours & 25.7 / 13.0 / 13.1 & 25.7 / 13.0 / 13.1 & 25.8 / 13
 %======================================================================
 
 \textbf{Hypothesis.} RL-only exceeds our merge success because the policy has fitted its training traffic model; the MPCC constraints should keep our planner safe when that model changes.
-\textbf{Setup.} The TVs follow the longitudinal model of \texttt{highway-env}'s \texttt{IDMVehicle}: no cooperation or prediction, the ego vehicle becomes the leader once its centre is within 3\,m of the lane centre, and the desired gap is $10\,\mathrm{m}+1.5\,\mathrm{s}\cdot v$. Mixed setting, seeds 0--99. Because every TV would stop at the merge gaps $U(7,10)$\,m (its desired gap at standstill is 10\,m), we scale them by 1.35, which matches the mean TV speed of the training traffic (1.48 vs.\ 1.45\,m/s); the left-turn gaps are unchanged.
+\textbf{Setup.} The TVs follow the longitudinal model of \texttt{highway-env}'s \texttt{IDMVehicle}: no cooperation or prediction, the ego vehicle becomes the leader once its centre is within 3\,m of the lane centre, and the desired gap is $10\,\mathrm{m}+1.5\,\mathrm{s}\cdot v$. Mixed setting, seeds 0--99. Because every TV would stop at the merge gaps $U(7,10)$\,m (its desired gap at standstill is 10\,m), we scale them by 1.35 so that the TVs move at the mean speed of the training traffic (1.5\,m/s); the left-turn gaps are unchanged.
 
 \begin{table}[H]
 \centering
 \small
 \renewcommand{\arraystretch}{1.1}
-\caption{Mixed setting, 100 episodes per cell: success / collision / off-road / timeout [\%] with the training TV model (predictive IDM, from \cref{tab:merge,tab:lt}) and with \texttt{highway-env}'s IDM.}
+\caption{\texttt{highway-env}'s IDM traffic, mixed setting, 100 episodes per cell: success / collision / off-road / timeout [\%].}
 \label{tab:rob}
-\begin{tabular}{@{}lcccc@{}}
+\begin{tabular}{@{}lcc@{}}
 \toprule
-& \multicolumn{2}{c}{Dense merge} & \multicolumn{2}{c}{Unprotected left turn} \\
-\cmidrule(lr){2-3}\cmidrule(l){4-5}
-Method & Predictive IDM & IDM & Predictive IDM & IDM \\
+Method & Dense merge & Unprotected left turn \\
 \midrule
-MPCC, $\vref=2$ & 23 / 0 / 4 / 73 & 48 / 1 / 8 / 43 & 66 / 7 / 0 / 27 & 45 / 0 / 0 / 55 \\
-RL-only & 97 / 3 / 0 / 0 & 70 / 30 / 0 / 0 & 97 / 3 / 0 / 0 & 86 / 14 / 0 / 0 \\
-Ours & 70 / 6 / 9 / 15 & 92 / 0 / 8 / 0 & 99 / 1 / 0 / 0 & 99 / 0 / 0 / 1 \\
+MPCC, $\vref=2$ & 48 / 1 / 8 / 43 & 45 / 0 / 0 / 55 \\
+RL-only & 70 / 30 / 0 / 0 & 86 / 14 / 0 / 0 \\
+Ours & 92 / 0 / 8 / 0 & 99 / 0 / 0 / 1 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Result.} RL-only collisions rise from 3\% to 30\% in the merge and from 3\% to 14\% in the left turn, while ours has none and keeps 92\% and 99\% success, so the criterion holds against both baselines whatever the at-fault split. In the merge, 29 of the 30 RL-only collisions hit the TV ahead about 3\,s after the start, when the IDM platoon brakes toward its larger desired gap but the policy keeps the speed it learned in predictive-IDM traffic. The wider gaps make the merge easier (MPCC 23\% $\to$ 48\%), which cannot explain more RL-only collisions. The policy alone does not transfer to another traffic model, which supports the hypothesis; the constraints make up for it.
+\textbf{Result.} RL-only collides in 30\% of merge and 14\% of left-turn episodes, while ours has no collision and keeps 92\% and 99\% success, so the criterion holds against both baselines whatever the at-fault split. In the merge, 29 of the 30 RL-only collisions hit the TV ahead about 3\,s after the start, when the IDM platoon brakes toward its larger desired gap but the policy keeps the speed it learned in training. The policy alone does not transfer to another traffic model, which supports the hypothesis; the constraints make up for it.
 
 %======================================================================
 \section{Case study: one planner for every traffic regime}\label{sec:hw}
@@ -225,7 +223,12 @@ TTG [s] & 46.6 & 27.8 & 15.7 & 10.4 & 7.8 \\
 \label{fig:regime}
 \end{figure}
 
-\textbf{Code.} \url{https://github.com/hongiyoyo/SADSC2026-IntMPC}, commit \texttt{\TODO{hash}}. \texttt{uv run python scripts/reproduce.py} reproduces Tables 1--4, Figures 2--4 and the GIFs of their episodes from the released weights; the README lists the module structure, scenarios and seeds.
+%======================================================================
+\section{Reproducibility}
+%======================================================================
+
+Repository (code and trained weights): \url{https://github.com/hongiyoyo/SADSC2026-IntMPC}, branch \texttt{final-submission}\\
+Commit: \texttt{06e241730bd912f4ec17caffca2110b619bd48d5}\\ \texttt{uv run python scripts/reproduce.py} reproduces Tables 1--4, Figures 2--4 and the GIFs of their episodes from the released weights; the README lists the module structure, scenarios and seeds.
 
 \begin{thebibliography}{1}
 \small

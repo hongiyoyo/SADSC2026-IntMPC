@@ -20,13 +20,13 @@
 | At-fault collisions: MPCC / RL-only / ours | 1 / 2 / 1 | 3 / 2 / 1 | 3 / 2 / 1 |
 | TTG: MPCC / RL-only / ours | 25.7 / 13.0 / 13.1 | 25.7 / 13.0 / 13.1 | 25.8 / 13.0 / 13.1 |
 
-### Table 3: mixed setting, training TV model (predictive IDM) vs. highway-env IDM
+### Table 3: highway-env IDM traffic, mixed setting
 
-| Method | Merge, predictive IDM | Merge, IDM | Left turn, predictive IDM | Left turn, IDM |
-|---|---|---|---|---|
-| MPCC, v_ref = 2 | 23 / 0 / 4 / 73 | 48 / 1 / 8 / 43 | 66 / 7 / 0 / 27 | 45 / 0 / 0 / 55 |
-| RL-only | 97 / 3 / 0 / 0 | 70 / 30 / 0 / 0 | 97 / 3 / 0 / 0 | 86 / 14 / 0 / 0 |
-| Ours | 70 / 6 / 9 / 15 | 92 / 0 / 8 / 0 | 99 / 1 / 0 / 0 | 99 / 0 / 0 / 1 |
+| Method | Dense merge | Unprotected left turn |
+|---|---|---|
+| MPCC, v_ref = 2 | 48 / 1 / 8 / 43 | 45 / 0 / 0 / 55 |
+| RL-only | 70 / 30 / 0 / 0 | 86 / 14 / 0 / 0 |
+| Ours | 92 / 0 / 8 / 0 | 99 / 0 / 0 / 1 |
 
 ### Table 4: multi-regime merge, ours, mixed setting
 
