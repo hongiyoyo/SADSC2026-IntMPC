@@ -115,6 +115,8 @@ class HighwayTraffic(Traffic):
         self.events = [{"type": "spawn", "id": int(i), "t": 0.0, "x": float(x[i]), "v0": self.v_tr,
                         "c": float(self.c[i]), "q": float(self.q[i])} for i in range(n)]
         self._init_drv(n)
+        if cfg.tv_aeb:                                     # AEB-01: {TV id: [first time, cycles braked]}
+            self.aeb_log, self._t = {}, 0.0
 
     def _n_target(self):
         return self.n_target

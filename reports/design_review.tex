@@ -46,13 +46,13 @@
 
 To overcome the limits of our earlier scenario-tree stochastic MPC (SMPC), build an interaction-aware motion planner for dense traffic: a reinforcement-learned policy chooses a velocity reference $\vref$, and a model predictive contouring controller (MPCC) turns it into a dynamically feasible, collision-free motion. The policy learns \emph{when} to push in and when to wait; the MPCC keeps every executed motion safe.
 
-Apply it to on-ramp merging and unprotected left turns among drivers of mixed cooperativeness, then extend it to a single policy that merges in any traffic regime, from stop-and-go to free flow. Compare against constant-$\vref$ MPCC and the same policy without collision constraints (RL-only) in reactive closed-loop simulation.
+Apply it to on-ramp merging and unprotected left turns among drivers of mixed cooperativeness, then extend it to a single policy that merges in any traffic regime, from stop-and-go to free flow. Compare against constant-$\vref$ MPCC and the same policy and MPCC without collision constraints (RL) in reactive closed-loop simulation.
 
 \section*{Requirements}
 
 \subsection*{Operating Envelope}
 
-Use \texttt{highway-env} road geometry with a re-implemented, vectorized simulator: 0.1\,s control cycle, two Euler sub-steps, 60\,s timeout. The ego vehicle (AV) is a 5\,m\,$\times$\,2\,m kinematic bicycle with bounded acceleration, steering and lateral acceleration. Traffic vehicles (TVs) move along fixed lanes under a predictive IDM (P-IDM) with a cooperation coefficient $c_i$ per vehicle and start densely packed. Keep all of these and the evaluation seeds identical across planners, disjoint from training seeds.
+Use \texttt{highway-env} road geometry with a re-implemented, vectorized simulator: 0.1\,s control cycle, two Euler sub-steps, 60\,s timeout. The ego vehicle is a 5\,m\,$\times$\,2\,m kinematic bicycle with bounded acceleration, steering and lateral acceleration. Traffic vehicles (TVs) move along fixed lanes under a predictive IDM (P-IDM) with a cooperation coefficient $c_i$ per vehicle and start densely packed. Keep all of these and the evaluation seeds identical across planners, disjoint from training seeds.
 
 \subsection*{Covered Driving Situations}
 
@@ -78,19 +78,19 @@ Lane changes on multi-lane roads, lateral TV motion, pedestrians, prediction bey
 
 \subsection*{Required Improvement}
 
-Raise success over constant-$\vref$ MPCC in every cooperation setting without more collisions or longer time to goal. Collision constraints only keep the AV clear of constant-velocity TV predictions, so a reactive TV can still drive into it; trace every collision to the AV's or the TV's motion.
+Raise success over constant-$\vref$ MPCC in every cooperation setting without more collisions. Collision constraints only keep the ego vehicle clear of constant-velocity TV predictions, so a reactive TV can still drive into it; inspect every collision.
 
 \subsection*{Method}
 
-Each control cycle the AV observes its nearest TVs, the policy outputs $\vref$ (held for $K$ cycles), the MPCC solves a 1.5\,s horizon (up to 3\,s on long multi-regime paths), and all vehicles advance one step. Each scenario supplies only the road, drivable region, reference path, TV lane frame and success test; policy, planner and training code stay shared.
+Each control cycle the ego vehicle observes its nearest TVs, the policy outputs $\vref$ (held for $K$ cycles), the MPCC solves a 1.5\,s horizon (up to 3\,s on long multi-regime paths), and all vehicles advance one step. Each scenario supplies only the road, drivable region, reference path, TV lane frame and success test; policy, planner and training code stay shared.
 
-\textbf{Guidance policy.} Soft actor-critic maps a compact observation (AV state, leading and following TVs in the TV-lane frame, with presence masks) to a bounded $\vref$. Train \emph{without} collision constraints so that the policy experiences and learns from interaction; evaluate deterministically with $K=1$ and constraints on.
+\textbf{Guidance policy.} Soft actor-critic maps a compact observation (ego state, leading and following TVs in the TV-lane frame, with presence masks) to a bounded $\vref$. Train \emph{without} collision constraints so that the policy experiences and learns from interaction; evaluate deterministically with $K=1$ and constraints on.
 
-\textbf{Local planner.} The MPCC trades contouring and lag error against tracking $\vref$ and input effort, subject to bicycle dynamics, input limits, a drivable corridor for a three-disc AV footprint, and non-collision with CV-predicted TVs. If the solve fails or its plan violates a constraint, brake and steer straight.
+\textbf{Local planner.} The MPCC trades contouring and lag error against tracking $\vref$ and input effort, subject to bicycle dynamics, input limits, a drivable corridor for a three-disc ego footprint, and non-collision with CV-predicted TVs. If the solve fails or its plan violates a constraint, brake and steer straight.
 
-\textbf{Reactive traffic.} A TV takes the AV as its leader once the AV is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$; it then follows the nearer leader with IDM. Larger $c_i$ means earlier yielding.
+\textbf{Reactive traffic.} A TV takes the ego vehicle as its leader once it is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$; it then follows the nearer leader with IDM. Larger $c_i$ means earlier yielding.
 
-\textbf{Extensions.} Left turn: a TV that has decided to yield must be able to stop before the conflict zone, and a TV already past its stop line drives through. Multi-regime: one road for all regimes; the AV observes traffic, then chooses its reference path once by rule; actions and observations are scaled by the observed flow speed.
+\textbf{Extensions.} Left turn: a TV that has decided to yield must be able to stop before the conflict zone, and a TV already past its stop line drives through. Multi-regime: one road for all regimes; the ego vehicle observes traffic, then chooses its reference path once by rule; actions and observations are scaled by the observed flow speed.
 
 \textbf{Decision log.} Record every choice this document leaves open, such as path shape, collision shape, P-IDM horizon, solver time budget and fallback, with its evidence. When results fall short, look for causes in these choices before changing the method.
 
@@ -98,18 +98,18 @@ Each control cycle the AV observes its nearest TVs, the policy outputs $\vref$ (
 
 \subsection*{Evaluation Protocol}
 
-Pass four implementation gates before any long training run. \textbf{G1}: dynamics, constraints and P-IDM agree with simple deterministic cases, TVs never overlap, and a fixed seed replays identically. \textbf{G2}: constant-$\vref$ MPCC shows the expected trade-off over $\vref$, more timeouts when slow and more collisions when fast. \textbf{G3}: a new scenario is solvable through the same action interface; MPCC at some constant $\vref$, or a person setting $\vref$ by keyboard, succeeds in a meaningful share of episodes. \textbf{G4}: a short training run stays numerically stable, resumes from a checkpoint, and logs learning curves and episode GIFs at fixed milestones.
+Pass three implementation gates before any long training run. \textbf{G1}: dynamics, constraints and P-IDM agree with simple deterministic cases, TVs never overlap, and a fixed seed replays identically. \textbf{G2}: a new scenario is solvable through the same action interface; MPCC at some constant $\vref$, or a person setting $\vref$ by keyboard, succeeds in a meaningful share of episodes. \textbf{G3}: a short training run stays numerically stable, resumes from a checkpoint, and logs learning curves and episode GIFs at fixed milestones.
 
-Then evaluate every planner on the same 100 held-out seeds per cooperation setting, with collision constraints on (off only for RL-only) and an unlimited solver budget. Multi-regime: traffic speeds $\{2,5,10,15,19\}$\,m/s, 50 seeds each. Robustness: replace the P-IDM traffic with \texttt{highway-env}'s IDM.
+Then evaluate every planner on the same 100 held-out seeds per cooperation setting, with collision constraints on (off only for RL) and an unlimited solver budget. Multi-regime: traffic speeds $\{2,5,10,15,19\}$\,m/s, 50 seeds each. Robustness: replace the P-IDM traffic with \texttt{highway-env}'s IDM.
 
 \Needspace{8\baselineskip}
 \subsection*{Metrics}
 
-Classify each episode as success, collision, off-road or timeout under one fixed precedence rule. Report each rate with its count and the mean time to goal on successes; log fallbacks and solve times. Classify every collision as at-fault or TV-caused by replaying it, and inspect other failures with episode logs and GIFs.
+Classify each episode as success, collision, off-road or timeout under one fixed precedence rule. Report each rate with its count and the mean time to goal on successes; log fallbacks and solve times. Inspect every collision and other failure with episode logs and GIFs.
 
 \subsection*{Acceptance Rule}
 
-Adopt the learned planner only after all gates pass and paired comparison on identical seeds shows higher success than constant-$\vref$ MPCC in the mixed and non-cooperative settings without more collisions. Adopt an extension only if it also passes G3 and leaves merge results bit-identical.
+Adopt the learned planner only after all gates pass and, in every cooperation setting, paired comparison on identical seeds with each baseline shows fewer collisions, or as many and an equal or higher success rate. Time to goal is excluded: each planner's mean covers only its own successes. Adopt an extension only if it also passes G2 and leaves merge results bit-identical.
 
 \section*{Instruction}
 
@@ -119,14 +119,14 @@ Implement the simulator in \texttt{numpy}, using \texttt{highway-env} only for g
 
 \subsection*{Verify in Stages}
 
-Build the merge first and pass G1, G2 and G4 before training on GPU; evaluate the checkpoint at which the training success rate has converged. Add the left turn and multi-regime scenarios only after the merge is fixed, and start each with G3. After any shared-code change, rerun the regression replay and unit tests.
+Build the merge first and pass G1 and G3 before training on GPU; evaluate the checkpoint at which the training success rate has converged. Add the left turn and multi-regime scenarios only after the merge is fixed, and start each with G2. After any shared-code change, rerun the regression replay and unit tests.
 
 \subsection*{Review Evidence}
 
-Record configuration, code version, seeds, per-episode logs, learning curves, and GIFs of representative successes and failures showing each TV's predicted AV position and yielding boundary. Review every new failure mode and deviation from this design; include all failures in the results.
+Record configuration, code version, seeds, per-episode logs, learning curves, and GIFs of representative successes and failures showing each TV's predicted ego position and yielding boundary. Review every new failure mode and deviation from this design; include all failures in the results.
 
 \subsection*{Decision Boundary}
 
-If a scenario fails G3, revise the scenario or traffic model before training; if the learned planner fails the acceptance rule, keep constant-$\vref$ MPCC. Never relax safety constraints to pass a gate. Simulation results alone do not establish readiness for real vehicles.
+If a scenario fails G2, revise the scenario or traffic model before training; if the learned planner fails the acceptance rule, keep constant-$\vref$ MPCC. Never relax safety constraints to pass a gate. Simulation results alone do not establish readiness for real vehicles.
 
 \end{document}

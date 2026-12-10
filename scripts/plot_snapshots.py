@@ -1,8 +1,9 @@
 """Report snapshot figures (top-down, replayed episodes; deterministic ideal solver).
 
-  fig_fault.pdf     dense merge collisions: (a) ours, mixed seed 15 (TV-caused), (b) RL-only, mixed seed 54 (at-fault)
-  fig_fault_lt.pdf  left-turn collisions: (a) ours, mixed seed 12 (at-fault, both move), (b) RL-only, mixed seed 36
-  fig_regime.pdf    multi-regime case study, ours, mixed seed 3: (a) v_tr = 2, (b) 10, (c) 19 m/s
+  fig_merge_cases.pdf  dense merge, ours, mixed, TV emergency braking on (AEB-01, as evaluated):
+                       (a) success, seed 77, (b) failure, seed 15 (timeout)
+  fig_lt_cases.pdf     left turn, ours, mixed: (a) success, seed 80, (b) failure, seed 12 (collision)
+  fig_regime.pdf       multi-regime case study, ours, mixed seed 3, AEB-01 on: (a) v_tr = 2, (b) 10, (c) 19 m/s
 
   python scripts/plot_snapshots.py [--out reports]
 """
@@ -34,15 +35,18 @@ MERGE_CKPT = ROOT / "weights/merge_actor_10M.pt"
 LT_CKPT = ROOT / "weights/left_turn_ckpt_7M.pt"
 HW_CKPT = ROOT / "weights/multiregime_actor_20M.pt"
 OUT = ROOT / "reports"
-EGO, HIT, TV, PATH = "#2a78d6", "#eb6834", "#a3a8ad", "#1baf7a"
+EGO, HIT, TV, PATH, GO = "#2a78d6", "#eb6834", "#a3a8ad", "#1baf7a", "#1baf7a"   # GO: TV yielding to the ego
 ROAD, LINE = "#e6e7e9", "#ffffff"
 plt.rcParams.update({"font.size": 8, "font.family": "serif", "axes.titlesize": 8, "legend.fontsize": 7})
 
 
-def replay(scenario, ckpt, collision, setting, seed, v_tr=None, timeout=None):
-    """Replay one evaluation episode; frames = (t, av, ids, px, py, psi) after every sub-step."""
+def replay(scenario, ckpt, collision, setting, seed, v_tr=None, timeout=None, aeb=False):
+    """Replay one evaluation episode; frames = (t, av, ids, px, py, psi) after every sub-step. Merge and left turn:
+    env.yield_log = [(t, ids of the TVs that take the ego as leader)] per control cycle."""
     torch.set_num_threads(1)
     over = {"timeout": timeout} if timeout else {}
+    if aeb:
+        over["tv_aeb"] = True
     cfg = env_config_for(scenario, **over)
     env = make_env(cfg, setting, collision=collision, geometry=Geometry(cfg))
     ck = torch.load(ckpt, map_location="cpu", weights_only=False)
@@ -59,6 +63,14 @@ def replay(scenario, ckpt, collision, setting, seed, v_tr=None, timeout=None):
                        np.broadcast_to(py, n).copy(), np.broadcast_to(ps, n).copy()))
         return orig(av)
     env._check = chk
+    if scenario != "highway":
+        env.yield_log, pidm = [], tr.pidm
+
+        def pidm_log(av):
+            a, lead = pidm(av)
+            env.yield_log.append((env.t, {int(i) for i in tr.ids[lead == -2]}))
+            return a, lead
+        tr.pidm = pidm_log
     obs = env.reset(eval_seed_seq(seed), setting) if v_tr is None else env.reset(eval_seed_seq(seed), setting, v_tr=v_tr)
     done = False
     while not done:
@@ -120,82 +132,119 @@ def frame_at(frames, t):
     return frames[int(np.argmin([abs(f[0] - t) for f in frames]))]
 
 
-def fault_figure(cases, name, height):
-    """Two collision snapshots side by side at first contact, with the ego vehicle's and the colliding TV's poses
-    1 s and 2 s earlier. Merge: window ending just past the colliding TV; left turn: window around the contact, with
-    the ego reference path and the TV stop line."""
-    fig, axes = plt.subplots(1, 2, figsize=(7.0, height))
-    for ax, (sc, ck, coll, setting, seed, title) in zip(axes, cases):
-        env, frames, rec = replay(sc, ck, coll, setting, seed)
-        assert rec["outcome"] == "collision"
-        tid = rec["collision"]["tv_id"]
-        t_c, av, ids, px, py, ps = frames[-1]
+def key_tv(env, rec, c):
+    """The TV a panel follows: the last TV that took the ego as leader (success), the TV that braked for the stopped
+    ego (AEB-01, timeout) or the colliding TV."""
+    if rec["outcome"] == "collision":
+        return rec["collision"]["tv_id"]
+    if rec["outcome"] == "timeout":
+        return int(next(iter(rec["aeb"])))
+    ys = [y for t, y in env.yield_log if y and t <= c["times"][-1] + 1e-9]
+    return min(ys[-1])
+
+
+def case_figure(cases, name, height, handles):
+    """Success and failure of our planner side by side: the ego vehicle and one TV (key_tv) at a few times, labelled in
+    seconds, filled at the last one; the other TVs at the last time. Both panels share one scale and window width."""
+    runs = []
+    for c in cases:
+        env, frames, rec = replay(c["sc"], c["ck"], True, c["setting"], c["seed"], aeb=c["sc"] == "merge")
+        assert rec["outcome"] == c["outcome"], (c["seed"], rec["outcome"])
+        runs.append((env, frames, rec, key_tv(env, rec, c)))
+    boxes = []                                                 # bounding box of the ego poses and the last TV pose
+    for c, (env, frames, rec, tid) in zip(cases, runs):
+        pts = [corners(*frame_at(frames, t)[1][:3]) for t in c["times"]]
+        _, _, ids, px, py, ps = frame_at(frames, c["times"][-1])
         j = int(np.flatnonzero(ids == tid)[0])
-        if sc == "merge":
-            x1 = max(av[0] + 7.0, float(px[j]) + 4.0)          # keep the colliding TV in view
-            x0, y0, y1 = x1 - 28.0, 1.5, 10.5
+        pts.append(corners(px[j], py[j], ps[j]))
+        p = np.vstack(pts)
+        boxes.append((p[:, 0].min(), p[:, 0].max(), p[:, 1].min(), p[:, 1].max()))
+    width = max(28.0, max(b[1] - b[0] for b in boxes) + 6.0)
+    fig, axes = plt.subplots(1, 2, figsize=(7.0, height))
+    for ax, c, (env, frames, rec, tid), b in zip(axes, cases, runs, boxes):
+        cx = (b[0] + b[1]) / 2
+        x0, x1 = cx - width / 2, cx + width / 2
+        if c["sc"] == "merge":
+            y0, y1 = 1.5, 10.5
         else:
-            cx, cy = (av[0] + px[j]) / 2, (av[1] + py[j]) / 2
-            x0, x1, y0, y1 = cx - 14.0, cx + 14.0, cy - 5.5, cy + 5.5
+            cy = (b[2] + b[3]) / 2
+            y0, y1 = cy - 5.5, cy + 5.5
         draw_road(ax, env.road, env.cfg, x0, x1, y0, y1)
-        if sc == "left_turn":
+        if c["sc"] == "left_turn":
             tr = env.traffic
             hw = env.cfg.lane_width / 2                        # TV lane (outside the ego's drivable region)
             ax.fill_between([x0, x1], tr.lane_y - hw, tr.lane_y + hw, color=ROAD, lw=0, zorder=0)
             ax.plot(env.path.xr, env.path.yr, color="#9a9fa5", lw=0.8, ls=(0, (3, 2)), zorder=1)
             ax.plot([tr.stop_x] * 2, [tr.lane_y - hw, tr.lane_y + hw], color="#555555", lw=1.2, zorder=1)
             ax.text(tr.stop_x, tr.lane_y - hw - 0.2, "stop line", ha="center", va="bottom", fontsize=6.5,
-                    color="#555555", zorder=6)
-        for back, al in ((2.0, 0.35), (1.0, 0.7)):             # earlier poses of the ego vehicle and the colliding TV
-            _, a2, i2, x2, y2, p2 = frame_at(frames, t_c - back)
-            box(ax, *a2[:3], EGO, fill=False, alpha=al, ls="--")
+                    color="#555555", zorder=7)
+        col = GO if rec["outcome"] == "success" else HIT
+        t_last, av, ids, px, py, ps = frame_at(frames, c["times"][-1])
+        for k in range(len(ids)):
+            if ids[k] != tid and x0 - 3 < px[k] < x1 + 3 and y0 - 3 < py[k] < y1 + 3:
+                box(ax, px[k], py[k], ps[k], TV, alpha=0.55, z=4)    # light: earlier poses drawn over them stay legible
+
+        def pose(x, y, psi, color, t, last):
+            box(ax, x, y, psi, color, fill=last, ls="-" if last else "--", z=5 if last else 6)
+            ax.text(x, y, f"{t:g}", ha="center", va="center", fontsize=6.5, color="white" if last else color,
+                    fontweight="bold" if last else "normal", zorder=8)
+        for t in c.get("tv_times", c["times"]):
+            _, _, i2, x2, y2, p2 = frame_at(frames, t)
             if tid in i2:
                 k = int(np.flatnonzero(i2 == tid)[0])
-                box(ax, x2[k], y2[k], p2[k], HIT, fill=False, alpha=al, ls="--")
-        for k in range(len(ids)):
-            if x0 - 3 < px[k] < x1 + 3 and y0 - 3 < py[k] < y1 + 3:
-                box(ax, px[k], py[k], ps[k], HIT if ids[k] == tid else TV, z=4)
-        box(ax, *av[:3], EGO, z=5)
-        poly = clip(corners(*av[:3]), corners(px[j], py[j], ps[j]))
-        if len(poly):
-            cx, cy = poly.mean(0)
-            ax.plot(cx, cy, marker="*", ms=9, mfc="black", mec="white", mew=0.6, zorder=6)
+                pose(x2[k], y2[k], p2[k], col, t, t == c["times"][-1])
+        for t in c["times"]:
+            pose(*frame_at(frames, t)[1][:3], EGO, t, t == c["times"][-1])
+        if rec["outcome"] == "collision":
+            j = int(np.flatnonzero(ids == tid)[0])
+            poly = clip(corners(*av[:3]), corners(px[j], py[j], ps[j]))
+            if len(poly):
+                ax.plot(*poly.mean(0), marker="*", ms=9, mfc="black", mec="white", mew=0.6, zorder=9)
         ax.set_aspect("equal")
-        ax.set_title(title, loc="left")
-        if sc == "merge":
-            ax.text(x1 - 0.3, 2.2, "traffic $\\rightarrow$", ha="right", va="top", fontsize=7, color="#555555", zorder=6)
+        ax.set_title(c["title"], loc="left")
+        if c["sc"] == "merge":
+            ax.text(x1 - 0.3, 2.2, "traffic $\\rightarrow$", ha="right", va="top", fontsize=7, color="#555555", zorder=7)
         else:
-            ax.text(x0 + 0.3, y0 + 0.3, "$\\leftarrow$ traffic", ha="left", va="top", fontsize=7, color="#555555", zorder=6)
+            ax.text(x0 + 0.3, y0 + 0.3, "$\\leftarrow$ traffic", ha="left", va="top", fontsize=7, color="#555555", zorder=7)
         ax.set_xlabel("$x$ [m]")
-    handles = [Patch(fc=EGO, label="ego vehicle"), Patch(fc=HIT, label="colliding TV"), Patch(fc=TV, label="other TVs"),
-               Line2D([], [], color="#555555", ls="--", lw=0.9, label="1 s and 2 s before contact"),
-               Line2D([], [], marker="*", color="none", mfc="black", mec="white", ms=9, label="first contact")]
-    if cases[0][0] == "left_turn":
-        handles.append(Line2D([], [], color="#9a9fa5", lw=0.8, ls=(0, (3, 2)), label="ego reference path"))
-    fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, -0.02))
+    fig.legend(handles=handles, loc="lower center", ncol=len(handles), frameon=False, bbox_to_anchor=(0.5, -0.02),
+               columnspacing=1.2, handlelength=1.6)
     fig.tight_layout(rect=(0, 0.1, 1, 1), w_pad=1.5)
     fig.savefig(OUT / f"{name}.pdf", bbox_inches="tight")
     fig.savefig(OUT / f"{name}.png", dpi=200, bbox_inches="tight")
     plt.close(fig)
 
 
-def fig_fault():
-    fault_figure([("merge", MERGE_CKPT, True, "mixed", 15, "(a) Ours (mixed, seed 15): TV-caused"),
-                  ("merge", MERGE_CKPT, False, "mixed", 54, "(b) RL-only (mixed, seed 54): at-fault")],
-                 "fig_fault", 1.95)
+EARLIER = Line2D([], [], color="#555555", ls="--", lw=0.9, label="earlier pose")
 
 
-def fig_fault_lt():
-    fault_figure([("left_turn", LT_CKPT, True, "mixed", 12, "(a) Ours (mixed, seed 12): at-fault (both move)"),
-                  ("left_turn", LT_CKPT, False, "mixed", 36, "(b) RL-only (mixed, seed 36): at-fault")],
-                 "fig_fault_lt", 2.3)
+def fig_merge_cases():
+    case_figure([dict(sc="merge", ck=MERGE_CKPT, setting="mixed", seed=77, outcome="success", times=[6, 12, 18],
+                      title="(a) Success (mixed, seed 77): goal at 26.6 s"),
+                 dict(sc="merge", ck=MERGE_CKPT, setting="mixed", seed=15, outcome="timeout", times=[2, 8, 60],
+                      tv_times=[8, 60], title="(b) Failure (mixed, seed 15): timeout at 60 s")],
+                "fig_merge_cases", 1.95,
+                [Patch(fc=EGO, label="ego vehicle"), Patch(fc=GO, label="TV yielding to the ego"),
+                 Patch(fc=HIT, label="TV braking for the stopped ego"), Patch(fc=TV, alpha=0.55, label="other TVs"), EARLIER])
+
+
+def fig_lt_cases():
+    case_figure([dict(sc="left_turn", ck=LT_CKPT, setting="mixed", seed=80, outcome="success", times=[8, 12, 14.5],
+                      tv_times=[14.5], title="(a) Success (mixed, seed 80): goal at 19.6 s"),
+                 dict(sc="left_turn", ck=LT_CKPT, setting="mixed", seed=12, outcome="collision", times=[3.8, 4.8, 5.8],
+                      tv_times=[3.8, 5.8], title="(b) Failure (mixed, seed 12): collision at 5.8 s")],
+                "fig_lt_cases", 2.3,
+                [Patch(fc=EGO, label="ego vehicle"), Patch(fc=GO, label="TV yielding to the ego"),
+                 Patch(fc=HIT, label="colliding TV"), Patch(fc=TV, alpha=0.55, label="other TVs"), EARLIER,
+                 Line2D([], [], marker="*", color="none", mfc="black", mec="white", ms=9, label="first contact"),
+                 Line2D([], [], color="#9a9fa5", lw=0.8, ls=(0, (3, 2)), label="ego reference path")])
 
 
 def fig_regime():
     seed, setting = 3, "mixed"
     fig, axes = plt.subplots(3, 1, figsize=(7.0, 3.25), sharex=True)
     for ax, v_tr, lab in zip(axes, (2.0, 10.0, 19.0), ("(a)", "(b)", "(c)")):
-        env, frames, rec = replay("highway", HW_CKPT, True, setting, seed, v_tr=v_tr, timeout=90.0)
+        env, frames, rec = replay("highway", HW_CKPT, True, setting, seed, v_tr=v_tr, timeout=90.0, aeb=True)
         assert rec["outcome"] == "success"
         cfg, geo = env.cfg, env.geo
         x0, x1 = 298.0, 412.0
@@ -245,6 +294,6 @@ if __name__ == "__main__":
     ap.add_argument("--out", default=str(OUT), help="output folder (default: reports)")
     OUT = Path(ap.parse_args().out)
     OUT.mkdir(parents=True, exist_ok=True)
-    fig_fault()
-    fig_fault_lt()
+    fig_merge_cases()
+    fig_lt_cases()
     fig_regime()

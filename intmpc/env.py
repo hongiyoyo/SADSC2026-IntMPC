@@ -235,6 +235,8 @@ class MergeEnv:
         r["av_end"] = self.av.tolist()
         r["events"] = self.traffic.events
         r["order_fixes"] = self.traffic.order_fixes
+        if self.cfg.tv_aeb:
+            r["aeb"] = self.traffic.aeb_log                # AEB-01: {TV id: [first time, cycles braked]}
         st = np.asarray(self.stats["solve_times"])
         r["mpcc"] = {"reasons": self.stats["reasons"], "infeasible": self.stats["infeasible"],
                      "solve_time_median": float(np.median(st)) if len(st) else None,

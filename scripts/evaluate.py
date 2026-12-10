@@ -1,6 +1,6 @@
 """1st-goal evaluation (§3.1, §3.2, §13): each policy x {cooperative, mixed, noncooperative} x
 seeds 0..99, deterministic action, policy queried every cycle (K=1), MPCC collision constraints on
-(--no-collision: off, the RL-only baseline).
+(--no-collision: off, the RL baseline).
 
   python scripts/evaluate.py --ckpt runs/k1/actor.pt runs/k2/actor.pt --out results/first --procs 4
   python scripts/evaluate.py --const-vref 2.0 --seeds 3 --out results/pipeline_check    # no policy
@@ -81,7 +81,7 @@ def main():
     ap.add_argument("--scenario", default="merge", choices=["merge", "left_turn", "highway"], help="paper VI-B1 / VI-B2 / multi-regime merge")
     ap.add_argument("--cfg", default=None, help='EnvConfig overrides as JSON, e.g. \'{"tv_gap": [12, 15]}\'')
     ap.add_argument("--no-collision", action="store_true",
-                    help="MPCC collision constraints off (RL-only baseline: the policy alone keeps distance, as in training)")
+                    help="MPCC collision constraints off (RL baseline: the policy alone keeps distance, as in training)")
     a = ap.parse_args()
     coll = not a.no_collision
     import dataclasses

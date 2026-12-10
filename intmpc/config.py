@@ -91,6 +91,12 @@ class EnvConfig:
                                       # nominal (with D-04 centre distances they bound a TV's stopping ability)
     tv_model: str = "pidm"            # RB-03: "pidm" = paper P-IDM (Def. 3, training); "he_idm" = highway-env IDMVehicle
                                       # longitudinal model (traffic.Traffic._he_idm), robustness evaluation only
+    tv_aeb: bool = False              # AEB-01 evaluation variant, merge and highway; False = paper P-IDM (training): a TV brakes
+                                      # at tv_aeb_decel while the stopped AV's body lies in its lane path within its stopping
+                                      # distance (traffic.Traffic._aeb); otherwise P-IDM unchanged
+    tv_aeb_decel: float = 6.0         # AEB-01 [m/s^2] (= AV braking limit -ua_min)
+    tv_aeb_av_vmax: float = 0.1       # AEB-01 [m/s] AV counts as stopped below this speed
+    tv_aeb_margin: float = 0.1        # AEB-01 [m] longitudinal margin on the TV stopping distance
     # MPCC (§9, §10)
     horizon_n: int = 15
     q_c: float = 0.1

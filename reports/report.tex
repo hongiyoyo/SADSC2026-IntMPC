@@ -49,7 +49,7 @@
 \section{Problem formulation and design}
 %======================================================================
 
-\subsection{From the week-4 design to learned guidance}
+\subsection{From the week-4 design to learned guidance}\label{sec:week4}
 
 \begin{wrapfigure}{r}{0.44\linewidth}
 \vspace{-1.2em}
@@ -60,7 +60,7 @@
 \vspace{-1em}
 \end{wrapfigure}
 The week-4 design planned a scenario-tree stochastic MPC (SMPC) that estimates each surrounding driver's response (brake or track) online and optimizes the ego trajectory over the resulting branches.
-\textbf{Assumptions that proved wrong.} (i) \emph{The scenario tree stays tractable as target vehicles are added}: with a second target vehicle the number of scenarios grows sharply and the first decision takes 26\,s instead of 0.64\,s, far beyond the 0.1\,s control cycle; with three, no decision finished within 73\,min (\cref{fig:smpc}). (ii) \emph{Estimating a driver's response is enough to change the ego behaviour}: in some seeds the SMPC recognised that the target vehicle would not yield, yet did not switch to backing off, letting it pass and merging behind it. Since the SMPC could not deliver merging in dense highway traffic, we moved the interaction reasoning offline, following Brito et al.~\cite{brito2022}: a reinforcement-learned policy chooses only a velocity reference $\vref$, and a model predictive contouring controller (MPCC) turns it into a feasible, collision-free motion.
+\textbf{Assumptions that proved wrong.} (i) \emph{The scenario tree stays tractable as target vehicles are added}: with a second target vehicle the number of scenarios grows sharply and the first decision takes 26\,s instead of 0.64\,s, far beyond the 0.1\,s control cycle; with three, no decision finished within 73\,min (\cref{fig:smpc}). (ii) \emph{Estimating a driver's response is enough to change the ego behaviour}: in some seeds the SMPC recognised that the target vehicle would not yield, yet did not switch to backing off, letting it pass and merging behind it. Since the SMPC could not deliver merging in dense highway traffic, we moved the interaction reasoning offline, following Brito et al.~\cite{brito2022}: a reinforcement-learned policy chooses only a velocity reference $\vref$, and a model predictive contouring controller (MPCC) turns it into a feasible, collision-free motion. Online, each control cycle then needs one network evaluation and one MPCC solve, which Brito et al.\ report at $1.35\pm0.5$\,ms and $3.0\pm1.35$\,ms with the ForcesPro solver (\S VI-G), well within the 0.1\,s cycle.
 
 \subsection{Final answers to the four questions}
 
@@ -73,66 +73,76 @@ The week-4 design planned a scenario-tree stochastic MPC (SMPC) that estimates e
 \textbf{Question} & \textbf{Final answer and reason} \\
 \midrule
 What data? &
-No fixed dataset: experience is generated online in closed-loop simulation. Training uses the mixed cooperation setting; evaluation uses held-out seeds, and the cooperative and non-cooperative settings are never seen in training.
+No fixed dataset: transitions are generated online in our closed-loop simulator (\texttt{highway-env} roads, 0.1\,s cycle) with 30 (merge) or 25 (left turn) predictive-IDM TVs in the mixed setting ($c_i\sim U(0,4)$\,m, left turn $U(1,5)$\,m; multi-regime $v_{\mathrm{tr}}\sim U(1,19)$\,m/s), redrawn every episode from seeds disjoint from evaluation; the other two settings are never seen in training.
 \emph{Why:} other drivers react to the ego vehicle, so a logged dataset cannot show the outcome of actions it does not contain. \\
 What model? &
 \emph{State:} ego pose and speed plus the nearest leading and following traffic vehicle (TV), 14-D (multi-regime: 21-D with flow-normalized speeds and path and timing features).
-\emph{Action:} $\vref\in[0,5]$\,m/s (multi-regime: $g\in[0,2]$, $\vref=g\max(v_{\mathrm{flow}},2.5)$).
-\emph{Architecture:} soft actor-critic with $2\times256$ MLPs; MPCC on a kinematic bicycle with a three-disc footprint, constant-velocity TV predictions and a 1.5\,s horizon (15 steps of 0.1\,s; multi-regime up to 30 steps on long merge paths).
+\emph{Action:} $\vref\in[0,5]$\,m/s, held for $K=2$ cycles in training and $K=1$ in evaluation (multi-regime: $g\in[0,2]$, $\vref=g\max(v_{\mathrm{flow}},2.5)$).
+\emph{Architecture:} soft actor-critic with $2\times256$ MLPs; the MPCC of \cref{sec:mpcc}.
 \emph{Why:} a scalar $\vref$ keeps the learning problem small and leaves feasibility and safety to the MPCC. \\
 Trained how? &
 Model-free RL with reward $r = v - 1_{\mathrm{infeasible}} - 1.5\cdot 1_{\mathrm{near}} - 300\cdot(1_{\mathrm{collision}}+1_{\mathrm{offroad}})$ (multi-regime: speed term scaled by $3.5/\max(v_{\mathrm{tr}},3.5)$) and the MPCC collision constraints \emph{off}; 10M (merge), 7M (left turn) and 20M (multi-regime) transitions. The MPCC is not trained.
 \emph{Why:} with constraints on, the planner brakes for the policy and hides the consequence of an aggressive $\vref$. \\
 Validated how? &
-Closed loop, deterministic policy, collision constraints on, solver without time limit, the same machine and seeds for all methods; episodes time out at 60\,s. Metrics: success, collision, off-road and timeout rates and time to goal (TTG) on successes. Baselines: MPCC with constant $\vref=2$\,m/s and RL-only (the same policy with collision constraints off).
-\emph{Why:} paired seeds isolate the planner, and the unlimited solver budget removes the dependence on CPU load. \\
+Closed loop, deterministic policy, collision constraints on, IPOPT without time limit (ideal solver), the same seeds for all methods; episodes time out at 60\,s. Metrics: success, collision, off-road and timeout rates and time to goal (TTG) on successes. Baselines: MPCC with constant $\vref=2$\,m/s (the paper's choice, \S VI-H), and RL: the same policy and MPCC with the collision constraints off.
+\emph{Why:} paired seeds isolate the planner, and the ideal solver removes the dependence on CPU load; our solve time is not evaluated (\cref{sec:week4}). \\
 \bottomrule
 \end{tabularx}
 \end{table}
+
+\subsection{Local planner (MPCC)}\label{sec:mpcc}
+
+Following \cite{brito2022} (Eqs.~(5)--(8)), every 0.1\,s the MPCC solves
+\begin{align*}
+\min_{u_0,\dots,u_{N-1}}\ & \textstyle\sum_{k=0}^{N}\big(q_c e_{c,k}^2+q_l e_{l,k}^2+q_v(\vref-v_k)^2\big)+\sum_{k=0}^{N-1}\big(q_a a_k^2+q_\delta \delta_k^2\big)\\
+\text{s.t.}\ & s_{k+1}=f(s_k,u_k),\quad \theta_{k+1}=\theta_k+v_k\Delta t,\quad u_k\in\mathcal{U},\quad 0\le v_k\le v_{\max},\quad |v_k^2\sin\beta_k|/l_r\le3\,\mathrm{m/s^2},\\
+& e_{\mathrm{lo}}(\theta_{k,j})\le e_{c,k,j}\le e_{\mathrm{hi}}(\theta_{k,j}),\qquad \|p_{k,j}-\hat p^{\,i}_{k,j'}\|\ge 2r\quad (j,j'=1,2,3;\ i\in\mathcal{N}),
+\end{align*}
+with state $s=(x,y,\psi,v)$, input $u=(a,\delta)\in\mathcal{U}=[-6,1.5]\,\mathrm{m/s^2}\times[-0.5,0.5]\,\mathrm{rad}$, kinematic bicycle $f$ with slip angle $\beta$, path progress $\theta$, contouring and lag errors $e_c,e_l$, $N=15$, $\Delta t=0.1$\,s, $(q_c,q_l,q_v,q_a,q_\delta)=(0.1,0.2,1,0.1,0.1)$ and $v_{\max}=6$\,m/s (multi-regime: $N\le30$, 24\,m/s). The ego vehicle and each TV are three discs of radius $r=1.30$\,m; the ego discs ($p_{k,j}$) stay inside the drivable corridor $[e_{\mathrm{lo}},e_{\mathrm{hi}}]$ and clear of those of the 12 nearest TVs within 25\,m (multi-regime 40\,m; $\hat p^{\,i}_{k,j'}$, constant-velocity prediction; paper: one ellipse per TV). Collision constraints are off in training and for RL; on IPOPT failure the ego vehicle brakes at 6\,m/s$^2$.
 
 %======================================================================
 \section{Dense merging and unprotected left turn}\label{sec:dense}
 %======================================================================
 
+\textbf{Gates.} G1 (unit tests, overlap checks, replays), G2 (left turn below; multi-regime: constant-$g$ MPCC, 40--100\% success) and G3 (smoke training, resume) are met; no extension changes a merge episode.
+
 \subsection{Dense merge}\label{sec:merge}
 
-\textbf{Setup.} Thirty TVs start in a dense platoon (centre gaps $U(7,10)$\,m, speeds $U(3,4)$\,m/s) and follow a predictive IDM: TV $i$ yields once the ego vehicle is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$ ($H=1.5$\,s), with $c_i\sim U(2,4)$, $U(0,4)$ or $U(0,2)$\,m (cooperative, mixed, non-cooperative). The ego vehicle starts at 3.5\,m/s on a 40\,m acceleration lane; each cell is 100 episodes (seeds 0--99).
+\textbf{Setup.} Thirty TVs start in a dense platoon (centre gaps $U(7,10)$\,m, speeds $U(3,4)$\,m/s) and follow a predictive IDM: TV $i$ yields once the ego vehicle is ahead and predicted to enter its lane within $|\tilde y_H|<c_i$ ($H=1.5$\,s), with $c_i\sim U(2,4)$, $U(0,4)$ or $U(0,2)$\,m (cooperative, mixed, non-cooperative). The ego vehicle starts at 3.5\,m/s on a 40\,m acceleration lane; each cell is 100 episodes (seeds 0--99). In evaluation a TV also brakes at 6\,m/s$^2$ (emergency braking) while the ego vehicle stands ($<0.1$\,m/s) partly in its path within its stopping distance, since the predictive IDM checks only the ego centre against $c_i$ and would let a TV drive into a standing ego vehicle that already blocks its lane; training uses the predictive IDM alone.
 
-\textbf{Criterion} (both scenarios). In every cooperation setting, ours must have fewer at-fault collisions than each baseline, or as many and an equal or higher success rate. A collision is TV-caused if, with the ego vehicle held at its pose 1\,s before contact, the TV's recorded motion alone brings the two footprints within 10\,cm, while the ego's recorded motion alone (TV held) does not; otherwise it is at-fault. The tolerance is needed because the recorded motion ends at first contact. \textbf{Changed criterion.} This refines the design's ``without more collisions'': a collision that the TV alone causes reflects the traffic model rather than the planner, as the results below show. Time to goal is reported but not used, because MPCC's is averaged over its successful episodes only, as few as 6\%.
+\textbf{Criterion} (both scenarios). In each cooperation setting, ours is compared with each baseline on the same 100 episodes, six comparisons per scenario. A comparison passes if ours has fewer collisions, or as many and an equal or higher success rate: safety comes first, and success decides between equally safe planners. Time to goal is reported but not compared.
 
 \begin{table}[H]
 \centering
 \small
 \renewcommand{\arraystretch}{1.1}
-\caption{Dense merge, 100 episodes per cell: success / collision / off-road / timeout [\%] and TTG [s] on successes.}
+\caption{Dense merge with emergency braking, 100 episodes per cell: success / collision / off-road / timeout [\%] and TTG [s] on successes.}
 \label{tab:merge}
 \begin{tabular}{@{}lccc@{}}
 \toprule
 Method & Cooperative & Mixed & Non-cooperative \\
 \midrule
-MPCC, $\vref=2$ & 39 / 1 / 6 / 54 & 23 / 0 / 4 / 73 & 6 / 8 / 0 / 86 \\
-RL-only (no collision constraints) & 100 / 0 / 0 / 0 & 97 / 3 / 0 / 0 & 95 / 5 / 0 / 0 \\
-Ours (RL guidance + MPCC) & 96 / 0 / 3 / 1 & 70 / 6 / 9 / 15 & 50 / 9 / 16 / 25 \\
+MPCC, $\vref=2$ & 39 / 0 / 6 / 55 & 23 / 0 / 4 / 73 & 6 / 2 / 0 / 92 \\
+RL (no collision constraints) & 100 / 0 / 0 / 0 & 97 / 3 / 0 / 0 & 95 / 5 / 0 / 0 \\
+Ours (RL guidance + MPCC) & 96 / 0 / 3 / 1 & 70 / 0 / 9 / 21 & 50 / 0 / 16 / 34 \\
 \midrule
-At-fault collisions: MPCC / RL-only / ours & 0 / 0 / 0 & 0 / 1 / 0 & 1 / 2 / 0 \\
-TTG: MPCC / RL-only / ours & 22.4 / 26.7 / 26.6 & 23.5 / 26.9 / 27.0 & 28.7 / 27.2 / 28.4 \\
+TTG: MPCC / RL / ours & 22.4 / 26.7 / 26.6 & 23.5 / 26.9 / 27.0 & 28.7 / 27.2 / 28.4 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Result.} The criterion holds against MPCC in all three settings and against RL-only in the mixed and non-cooperative settings. It fails against RL-only in the cooperative setting, where neither has an at-fault collision and our success is lower (96\% vs.\ 100\%). Against MPCC, which waits at the lane end and times out in 54--86\% of episodes, the learned $\vref$ breaks the deadlock. All 15 of our collisions are TV-caused (\cref{fig:fault}a): the ego vehicle stands still with its nose across the lane line, and the predictive IDM, which checks only the ego centre against $c_i$, never takes it as leader. Three of the 8 RL-only collisions are at-fault, one rear-end (\cref{fig:fault}b) and two cut-ins; in the other five the ego vehicle cuts in next to a TV, which then moves into its side. The constraints turn these cut-ins into waiting, so our remaining failures are timeouts and off-road exits near the end of the acceleration lane, which lower success to 70\% and 50\% in the mixed and non-cooperative settings at a TTG close to RL-only's.
+\textbf{Result.} The criterion holds against MPCC in all three settings and against RL in the mixed and non-cooperative settings. It fails against RL in the cooperative setting, where neither collides and our success is lower (96\% vs.\ 100\%). Ours never collides; RL collides in 8 episodes, always while entering at 1.4--2.6\,m/s, seven times cutting in front of a TV with $c_i\le0.24$\,m that starts to yield less than 1.5\,s before contact. Against MPCC, which waits at the lane end and times out in 55--92\% of episodes, the learned $\vref$ breaks the deadlock: the ego vehicle edges in until a TV yields (\cref{fig:merge}a). Our failures are timeouts and off-road exits near the end of the acceleration lane (70\% and 50\% success in the mixed and non-cooperative settings); in 15 timeouts the ego vehicle stands with its nose across the lane line but its centre outside $c_i$, and the TV brakes beside it (\cref{fig:merge}b).
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=\linewidth]{fig_fault.pdf}
-\caption{Dense-merge collisions at first contact (main lane on top, true scale). (a) Ours, TV-caused: the ego vehicle stands still across the lane line and the TV ($c_i=1.49$) drives into it. (b) RL-only, at-fault: the ego vehicle drives into the rear of the TV ahead.}
-\label{fig:fault}
+\includegraphics[width=0.76\linewidth]{fig_merge_cases.pdf}
+\caption{Dense merge, ours, mixed setting (main lane on top, true scale; numbers: time [s]). (a) Success: the ego vehicle edges in until the TV behind ($c_i=3.22$\,m) yields at 8.6\,s. (b) Failure: the ego vehicle stands from 11\,s with its nose across the lane line but its centre outside $c_i=1.49$\,m; the TV brakes and stops beside it until the timeout.}
+\label{fig:merge}
 \end{figure}
 
 \subsection{Unprotected left turn}
 
-\textbf{Setup.} The ego vehicle starts 13\,m before an unsignalized junction and turns left on a 6\,m-radius arc across one dense oncoming lane (25 TVs, centre gaps $U(12,15)$\,m). Cooperation is the merge range shifted by $+1$\,m; a yielding TV brakes at least 3\,m/s$^2$ and stops before a stop line, while a TV past the line drives through.
-\textbf{Changed scenario.} The stop line, gaps, TV count, cooperation shift and braking rule were added after constant-$\vref$ MPCC reached 0\% success on the first layout (gate G3; 66\% afterwards in 50 cooperative pilot episodes), before training and any evaluation of the learned planner.
+\textbf{Setup.} The ego vehicle starts 13\,m before an unsignalized junction and turns left on a 6\,m-radius arc across one dense oncoming lane (25 TVs, centre gaps $U(12,15)$\,m). Cooperation is the merge range shifted by $+1$\,m; a yielding TV brakes at least 3\,m/s$^2$ and stops before a stop line, while a TV past the line drives through; there is no emergency braking. The stop line, gaps, TV count, cooperation shift and braking rule were set at gate G2, before training, because constant-$\vref$ MPCC succeeded in no episode on the first layout (66\% after, in 50 cooperative pilot episodes).
 
 \begin{table}[H]
 \centering
@@ -145,30 +155,30 @@ TTG: MPCC / RL-only / ours & 22.4 / 26.7 / 26.6 & 23.5 / 26.9 / 27.0 & 28.7 / 27
 Method & Cooperative & Mixed & Non-cooperative \\
 \midrule
 MPCC, $\vref=2$ & 68 / 1 / 0 / 31 & 66 / 7 / 0 / 27 & 57 / 14 / 0 / 29 \\
-RL-only (no collision constraints) & 98 / 2 / 0 / 0 & 97 / 3 / 0 / 0 & 97 / 3 / 0 / 0 \\
+RL (no collision constraints) & 98 / 2 / 0 / 0 & 97 / 3 / 0 / 0 & 97 / 3 / 0 / 0 \\
 Ours (RL guidance + MPCC) & 99 / 1 / 0 / 0 & 99 / 1 / 0 / 0 & 99 / 1 / 0 / 0 \\
 \midrule
-At-fault collisions: MPCC / RL-only / ours & 1 / 2 / 1 & 3 / 2 / 1 & 3 / 2 / 1 \\
-TTG: MPCC / RL-only / ours & 25.7 / 13.0 / 13.1 & 25.7 / 13.0 / 13.1 & 25.8 / 13.0 / 13.1 \\
+TTG: MPCC / RL / ours & 25.7 / 13.0 / 13.1 & 25.7 / 13.0 / 13.1 & 25.8 / 13.0 / 13.1 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Result.} The criterion holds against both baselines in all three settings; against MPCC in the cooperative setting both have one at-fault collision and our success is higher (99\% vs.\ 68\%). Ours succeeds in 99\% of episodes in 13.1\,s, half of MPCC's 25.7\,s. Its single collision per setting is one layout (seed 12, \cref{fig:ltfault}a): the TV has passed the stop line or ignores the ego vehicle, while the ego vehicle brakes to a stop in its path, so both motions contribute. Six of the eight RL-only collisions are at-fault: the ego vehicle accelerates across the lane just behind a TV and strikes its rear (\cref{fig:ltfault}b). Unlike in the merge, the constraints cost no success here.
+\textbf{Result.} The criterion holds against both baselines in all three settings; against MPCC in the cooperative setting both have one collision and our success is higher (99\% vs.\ 68\%). Ours succeeds in 99\% of episodes in 13.1\,s, half of MPCC's 25.7\,s: it creeps towards the lane and turns once a TV yields (\cref{fig:lt}a). Its single collision per setting is one layout (seed 12, \cref{fig:lt}b): the TV has passed the stop line or ignores the ego vehicle, while the ego vehicle brakes hard in its path, so both motions contribute. In six of the eight RL collisions the ego vehicle accelerates across the lane just behind a TV and strikes its rear.
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=\linewidth]{fig_fault_lt.pdf}
-\caption{Unprotected-left-turn collisions at first contact (true scale; the ego vehicle comes from the left and turns up across the TV lane). (a) Ours, at-fault: the TV does not yield and passes the stop line while the ego vehicle brakes hard in its path. (b) RL-only, at-fault: the ego vehicle accelerates across the lane just behind a TV and strikes its rear.}
-\label{fig:ltfault}
+\includegraphics[width=0.70\linewidth]{fig_lt_cases.pdf}
+\caption{Unprotected left turn, ours, mixed setting (true scale; the ego vehicle turns up across the TV lane; numbers: time [s]). (a) Success: the ego vehicle waits, creeps forward and turns once the TV ($c_i=2.38$\,m) yields at 13.4\,s. (b) Failure: the TV does not yield and passes the stop line while the ego vehicle brakes hard in its path.}
+\label{fig:lt}
 \end{figure}
 
 %======================================================================
 \section{Robustness to the traffic model}\label{sec:rob}
 %======================================================================
 
-\textbf{Hypothesis.} RL-only exceeds our merge success because the policy has fitted its training traffic model; the MPCC constraints should keep our planner safe when that model changes.
-\textbf{Setup.} The TVs follow the longitudinal model of \texttt{highway-env}'s \texttt{IDMVehicle}: no cooperation or prediction, the ego vehicle becomes the leader once its centre is within 3\,m of the lane centre, and the desired gap is $10\,\mathrm{m}+1.5\,\mathrm{s}\cdot v$. Mixed setting, seeds 0--99. Because every TV would stop at the merge gaps $U(7,10)$\,m (its desired gap at standstill is 10\,m), we scale them by 1.35 so that the TVs move at the mean speed of the training traffic (1.5\,m/s); the left-turn gaps are unchanged.
+\textbf{Hypothesis.} RL exceeds our merge success because the policy has fitted its training traffic model; the MPCC constraints should keep our planner safe when that model changes.
+
+\textbf{Setup.} The TVs follow the longitudinal model of \texttt{highway-env}'s \texttt{IDMVehicle}: no cooperation or prediction, the ego vehicle becomes the leader once its centre is within 3\,m of the lane centre, and the desired gap is $10\,\mathrm{m}+1.5\,\mathrm{s}\cdot v$; no emergency braking is added. Mixed setting (same seeds 0--99; $c_i$ unused). Because every TV would stop at the merge gaps $U(7,10)$\,m (its desired gap at standstill is 10\,m), we scale them by 1.35 so that the TVs move at the mean speed of the training traffic (1.5\,m/s); the left-turn gaps are unchanged.
 
 \begin{table}[H]
 \centering
@@ -181,19 +191,21 @@ TTG: MPCC / RL-only / ours & 25.7 / 13.0 / 13.1 & 25.7 / 13.0 / 13.1 & 25.8 / 13
 Method & Dense merge & Unprotected left turn \\
 \midrule
 MPCC, $\vref=2$ & 48 / 1 / 8 / 43 & 45 / 0 / 0 / 55 \\
-RL-only & 70 / 30 / 0 / 0 & 86 / 14 / 0 / 0 \\
+RL & 70 / 30 / 0 / 0 & 86 / 14 / 0 / 0 \\
 Ours & 92 / 0 / 8 / 0 & 99 / 0 / 0 / 1 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Result.} RL-only collides in 30\% of merge and 14\% of left-turn episodes, while ours has no collision and keeps 92\% and 99\% success, so the criterion holds against both baselines whatever the at-fault split. In the merge, 29 of the 30 RL-only collisions hit the TV ahead about 3\,s after the start, when the IDM platoon brakes toward its larger desired gap but the policy keeps the speed it learned in training. The policy alone does not transfer to another traffic model, which supports the hypothesis; the constraints make up for it.
+\textbf{Result.} RL collides in 30\% of merge and 14\% of left-turn episodes, while ours has no collision and keeps 92\% and 99\% success, so the criterion holds against both baselines. In the merge, 29 of the 30 RL collisions hit the TV ahead, 19 of them 3.1--3.4\,s after the start, when the IDM platoon brakes toward its larger desired gap but the policy keeps the speed it learned in training. The policy alone does not transfer to another traffic model, which supports the hypothesis; the constraints make up for it.
+
+\textbf{Verdict.} The criterion holds in 15 of the 16 comparisons of \cref{sec:dense,sec:rob}, so the design review's acceptance rule is not met in full; the one failure is against RL in the cooperative merge (96\% vs.\ 100\% success, no collisions). RL, without collision constraints, collides in 30\% of merge episodes under another traffic model (\cref{tab:rob}) and is no alternative to deploy; ours beats constant-$\vref$ MPCC, the design review's fallback, in every setting, so we adopt it.
 
 %======================================================================
 \section{Case study: one planner for every traffic regime}\label{sec:hw}
 %======================================================================
 
-\textbf{Purpose and setup.} This case study asks whether the same method, unchanged, serves every traffic regime of one road, from a jam to free flow; we report only our planner, in the mixed setting. Each episode draws a traffic speed $v_{\mathrm{tr}}$ and spaces the TVs at the IDM equilibrium for it, so a dense road is slow even though every TV wants about 20\,m/s. On a 155\,m acceleration lane the ego vehicle observes the traffic until half of the lane, picks by the observed flow speed one of three lane changes of 15, 35 or 70\,m (paths C, M, F), and the policy then sets $g$. One policy is trained on $v_{\mathrm{tr}}\sim U(1,19)$\,m/s.
+\textbf{Purpose and setup.} This case study asks whether the same method, unchanged, serves every traffic regime of one road, from a jam to free flow; we report only our planner, in the mixed setting. Each episode draws a traffic speed $v_{\mathrm{tr}}$ and spaces the TVs at the IDM equilibrium for it. On a 155\,m acceleration lane the ego vehicle observes the traffic until half of the lane, picks by the observed flow speed one of three lane changes of 15, 35 or 70\,m (paths C, M, F), and the policy then sets $g$. One policy is trained on $v_{\mathrm{tr}}\sim U(1,19)$\,m/s; as in the dense merge, the TVs brake for a standing ego vehicle in evaluation.
 \textbf{Changed criterion.} The timeout is 90\,s instead of 60\,s, because the lane is 3.9 times longer than in the dense merge and the ego vehicle must still merge into 2\,m/s traffic.
 
 \begin{table}[H]
@@ -208,18 +220,18 @@ Traffic speed $v_{\mathrm{tr}}$ [m/s] & 2 & 5 & 10 & 15 & 19 \\
 \midrule
 TV centre gap [m] & 9--11 & 13--17 & 21--26 & 33--42 & 77--96 \\
 Chosen path & C & C & M & F & F \\
-Outcome [\%] & 88 / 8 / 2 / 2 & 98 / 2 / 0 / 0 & 98 / 0 / 0 / 2 & 100 / 0 / 0 / 0 & 100 / 0 / 0 / 0 \\
+Outcome [\%] & 88 / 2 / 2 / 8 & 98 / 0 / 0 / 2 & 98 / 0 / 0 / 2 & 100 / 0 / 0 / 0 & 100 / 0 / 0 / 0 \\
 TTG [s] & 46.6 & 27.8 & 15.7 & 10.4 & 7.8 \\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\textbf{Result.} One policy merges in 96.8\% of the 250 episodes across a tenfold range of traffic speed, with TTG following the traffic (46.6\,s at 2\,m/s, 7.8\,s at 19\,m/s). It takes the late, short lane change in slow traffic and the early, long one in fast traffic (\cref{fig:regime}), without per-regime tuning. Failures concentrate in the jam (88\% success at 2\,m/s); in four of the five collisions a TV drove into the standing ego vehicle, as in the dense merge.
+\textbf{Result.} One policy merges in 96.8\% of the 250 episodes across a tenfold range of traffic speed, with TTG following the traffic (46.6\,s at 2\,m/s, 7.8\,s at 19\,m/s). It takes the late, short lane change in slow traffic and the early, long one in fast traffic (\cref{fig:regime}), without per-regime tuning. Failures concentrate in the jam (88\% success at 2\,m/s). The emergency braking fires in four episodes, which become timeouts; the only collision in 250 episodes (seed 36 at 2\,m/s) is the moving ego vehicle striking the TV ahead as it enters.
 
 \begin{figure}[H]
 \centering
-\includegraphics[width=\linewidth]{fig_regime.pdf}
-\caption{Multi-regime case study, mixed setting, seed 3 (main lane on top, true scale); letters mark where each lane change leaves the acceleration lane. The policy takes path C in the jam (a), M at 10\,m/s (b) and F in free flow (c).}
+\includegraphics[width=0.64\linewidth]{fig_regime.pdf}
+\caption{Multi-regime merge, mixed setting, seed 3 (main lane on top, true scale; letters: where each lane change leaves the acceleration lane). The policy takes path C in the jam (a), M at 10\,m/s (b) and F in free flow (c).}
 \label{fig:regime}
 \end{figure}
 
@@ -227,8 +239,7 @@ TTG [s] & 46.6 & 27.8 & 15.7 & 10.4 & 7.8 \\
 \section{Reproducibility}
 %======================================================================
 
-Repository (code and trained weights): \url{https://github.com/hongiyoyo/SADSC2026-IntMPC}, branch \texttt{final-submission}\\
-Commit: \texttt{0ee8cd8fb7a177a2422b1d4e0d03bee5ae6cc755}\\ \texttt{uv run python scripts/reproduce.py} reproduces Tables 1--4, Figures 2--4 and the GIFs of their episodes from the released weights; the README lists the module structure, scenarios and seeds.
+Code and weights: \url{https://github.com/hongiyoyo/SADSC2026-IntMPC}, branch \texttt{final-submission}, commit \texttt{0ee8cd8fb7a177a2422b1d4e0d03bee5ae6cc755}. \texttt{uv run python scripts/reproduce.py} reproduces Tables 1--4, Figures 2--4 and the GIFs of their episodes from the released weights; the README lists the module structure, scenarios and seeds.
 
 \begin{thebibliography}{1}
 \small

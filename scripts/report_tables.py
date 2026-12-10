@@ -3,8 +3,7 @@
   python scripts/report_tables.py --root results/repro
 
 Reads <root>/{merge_on, merge_rl, lt_on, lt_rl, idm_merge_on, idm_merge_rl, idm_lt_on, idm_lt_rl, hw_on}/results.csv
-(scripts/evaluate.py), <root>/hw_on/episodes.jsonl and <root>/fault.json (scripts/fault_analysis.py), and writes
-<root>/report_tables.md. Cells: success / collision / off-road / timeout [%], TTG [s] = mean over successes.
+(scripts/evaluate.py) and <root>/hw_on/episodes.jsonl, and writes <root>/report_tables.md. Cells: success / collision / off-road / timeout [%], TTG [s] = mean over successes.
 """
 from __future__ import annotations
 
@@ -51,15 +50,12 @@ def md(header, rows):
     return "\n".join(out)
 
 
-def scenario_table(root, on, rl, sc, fault, title):
+def scenario_table(root, on, rl, title):
     a, b = load(root, on), load(root, rl)
     rows = [["MPCC, v_ref = 2"] + [cell(pick(a, "const", s)) for s in SETTINGS],
-            ["RL-only (no collision constraints)"] + [cell(pick(b, "K=", s)) for s in SETTINGS],
+            ["RL (no collision constraints)"] + [cell(pick(b, "K=", s)) for s in SETTINGS],
             ["Ours (RL guidance + MPCC)"] + [cell(pick(a, "K=", s)) for s in SETTINGS]]
-    f = fault.get(sc, {})
-    rows.append(["At-fault collisions: MPCC / RL-only / ours"] +
-                [" / ".join(str(f.get(m, {}).get(s, 0)) for m in ("MPCC", "RL-only", "IntMPC")) for s in SETTINGS])
-    rows.append(["TTG: MPCC / RL-only / ours"] +
+    rows.append(["TTG: MPCC / RL / ours"] +
                 [" / ".join((ttg(pick(a, "const", s)), ttg(pick(b, "K=", s)), ttg(pick(a, "K=", s)))) for s in SETTINGS])
     return f"### {title}\n\n" + md(["Method", "Cooperative", "Mixed", "Non-cooperative"], rows)
 
@@ -68,7 +64,7 @@ def robustness_table(root):
     cols = [("idm_merge_on", "idm_merge_rl"), ("idm_lt_on", "idm_lt_rl")]
     data = [(load(root, on), load(root, rl)) for on, rl in cols]
     rows = [["MPCC, v_ref = 2"] + [cell(pick(on, "const", "mixed")) for on, _ in data],
-            ["RL-only"] + [cell(pick(rl, "K=", "mixed")) for _, rl in data],
+            ["RL"] + [cell(pick(rl, "K=", "mixed")) for _, rl in data],
             ["Ours"] + [cell(pick(on, "K=", "mixed")) for on, _ in data]]
     return ("### Table 3: highway-env IDM traffic, mixed setting\n\n" +
             md(["Method", "Dense merge", "Unprotected left turn"], rows))
@@ -91,19 +87,17 @@ def regime_table(root):
     rows = [["TV centre gap [m]"] + gap, ["Chosen path"] + path,
             ["Outcome [%]"] + [cell(pick(rows_csv, "K=", "mixed", v)) for v in vtrs],
             ["TTG [s]"] + [ttg(pick(rows_csv, "K=", "mixed", v)) for v in vtrs]]
-    return "### Table 4: multi-regime merge, ours, mixed setting\n\n" + md(["Traffic speed v_tr [m/s]"] + [num(v) for v in vtrs], rows)
+    return "### Table 4: multi-regime merge, ours, mixed setting (TV emergency braking)\n\n" + md(["Traffic speed v_tr [m/s]"] + [num(v) for v in vtrs], rows)
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default="results/repro")
     a = ap.parse_args()
-    fp = Path(a.root) / "fault.json"
-    fault = json.loads(fp.read_text()) if fp.exists() else {}
     text = "\n\n".join([
         "# Report tables (success / collision / off-road / timeout [%], TTG [s] on successes)",
-        scenario_table(a.root, "merge_on", "merge_rl", "merge", fault, "Table 1: dense merge"),
-        scenario_table(a.root, "lt_on", "lt_rl", "left_turn", fault, "Table 2: unprotected left turn"),
+        scenario_table(a.root, "merge_on", "merge_rl", "Table 1: dense merge (TV emergency braking)"),
+        scenario_table(a.root, "lt_on", "lt_rl", "Table 2: unprotected left turn"),
         robustness_table(a.root), regime_table(a.root)]) + "\n"
     out = Path(a.root) / "report_tables.md"
     out.write_text(text, encoding="utf-8")

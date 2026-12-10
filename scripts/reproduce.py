@@ -6,12 +6,12 @@
   python scripts/reproduce.py --skip-eval      # rebuild tables / figures / GIFs from existing evaluations in --out
 
 Steps (outputs under --out, default results/repro):
-  1. scripts/evaluate.py: dense merge and left turn (MPCC v_ref = 2, RL-only, ours; 3 cooperation settings x 100 seeds),
-     the same with highway-env IDM traffic (mixed), and the multi-regime merge (ours, mixed, 5 traffic speeds x 50 seeds)
-  2. scripts/fault_analysis.py: at-fault / TV-caused classification of every collision (Tables 1-2)
-  3. scripts/report_tables.py: Tables 1-4 -> report_tables.md, compared with results/expected_report_tables.md
-  4. scripts/plot_snapshots.py: Figures 2-4 -> figures/
-  5. scripts/render_episode.py: GIFs of the episodes shown in Figures 2-4 -> gifs/
+  1. scripts/evaluate.py: dense merge and left turn (MPCC v_ref = 2, RL, ours; 3 cooperation settings x 100 seeds),
+     the same with highway-env IDM traffic (mixed), and the multi-regime merge (ours, mixed, 5 traffic speeds x 50 seeds);
+     dense and multi-regime merge with TV emergency braking (tv_aeb, report Sec. 2.1)
+  2. scripts/report_tables.py: Tables 1-4 -> report_tables.md, compared with results/expected_report_tables.md
+  3. scripts/plot_snapshots.py: Figures 2-4 -> figures/
+  4. scripts/render_episode.py: GIFs of the episodes shown in Figures 2-4 -> gifs/
 Evaluation seeds: np.random.SeedSequence([20221010, seed]), seed = 0..99 (multi-regime 0..49 per traffic speed);
 solver without time limit (deterministic). Trained weights: weights/.
 """
@@ -29,11 +29,12 @@ PY = sys.executable
 W_MERGE, W_LT, W_HW = "weights/merge_actor_10M.pt", "weights/left_turn_ckpt_7M.pt", "weights/multiregime_actor_20M.pt"
 IDM_MERGE = json.dumps({"tv_model": "he_idm", "tv_gap": [9.45, 13.5]})     # Sec. 3: merge gaps x 1.35
 IDM_LT = json.dumps({"tv_model": "he_idm"})
-HW_CFG = json.dumps({"timeout": 90.0})                                       # Sec. 4: changed criterion
+AEB = json.dumps({"tv_aeb": True})                                           # Sec. 2.1: changed traffic model
+HW_CFG = json.dumps({"timeout": 90.0, "tv_aeb": True})                       # Sec. 4: changed criterion + AEB
 
 EVALS = [  # (folder, evaluate.py arguments, seeds)
-    ("merge_on", ["--scenario", "merge", "--ckpt", W_MERGE, "--const-vref", "2.0"], 100),
-    ("merge_rl", ["--scenario", "merge", "--ckpt", W_MERGE, "--no-collision"], 100),
+    ("merge_on", ["--scenario", "merge", "--ckpt", W_MERGE, "--const-vref", "2.0", "--cfg", AEB], 100),
+    ("merge_rl", ["--scenario", "merge", "--ckpt", W_MERGE, "--no-collision", "--cfg", AEB], 100),
     ("lt_on", ["--scenario", "left_turn", "--ckpt", W_LT, "--const-vref", "2.0"], 100),
     ("lt_rl", ["--scenario", "left_turn", "--ckpt", W_LT, "--no-collision"], 100),
     ("idm_merge_on", ["--scenario", "merge", "--ckpt", W_MERGE, "--const-vref", "2.0", "--settings", "mixed", "--cfg", IDM_MERGE], 100),
@@ -44,10 +45,10 @@ EVALS = [  # (folder, evaluate.py arguments, seeds)
                "--cfg", HW_CFG], 50),
 ]
 GIFS = [  # (file, render_episode.py arguments): the episodes of Figures 2-4
-    ("merge_ours_mixed_seed15.gif", ["--scenario", "merge", "--ckpt", W_MERGE, "--seed", "15"]),
-    ("merge_rlonly_mixed_seed54.gif", ["--scenario", "merge", "--ckpt", W_MERGE, "--seed", "54", "--train-mode"]),
+    ("merge_ours_mixed_seed77.gif", ["--scenario", "merge", "--ckpt", W_MERGE, "--seed", "77", "--cfg", AEB]),
+    ("merge_ours_mixed_seed15.gif", ["--scenario", "merge", "--ckpt", W_MERGE, "--seed", "15", "--cfg", AEB]),
+    ("leftturn_ours_mixed_seed80.gif", ["--scenario", "left_turn", "--ckpt", W_LT, "--seed", "80"]),
     ("leftturn_ours_mixed_seed12.gif", ["--scenario", "left_turn", "--ckpt", W_LT, "--seed", "12"]),
-    ("leftturn_rlonly_mixed_seed36.gif", ["--scenario", "left_turn", "--ckpt", W_LT, "--seed", "36", "--train-mode"]),
 ] + [(f"multiregime_ours_mixed_seed3_vtr{v}.gif", ["--scenario", "highway", "--ckpt", W_HW, "--seed", "3", "--vtr", v,
                                                    "--cfg", HW_CFG]) for v in ("2", "10", "19")]
 
@@ -73,19 +74,16 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     t0 = time.time()
     if not a.skip_eval:
-        print("[1/5] evaluations")
+        print("[1/4] evaluations")
         for name, args, seeds in EVALS:
             n = (2 if name == "hw_on" else 3) if a.quick else seeds
             run([PY, "scripts/evaluate.py", *args, "--seeds", str(n), "--procs", str(a.procs), "--out", str(out / name)],
                 log=out / f"{name}.log")
-    print("[2/5] at-fault analysis")
-    run([PY, "scripts/fault_analysis.py", *[str(out / n) for n in ("merge_on", "merge_rl", "lt_on", "lt_rl")],
-         "--out", str(out / "fault.csv"), "--procs", str(a.procs)], log=out / "fault.log")
-    print("[3/5] tables")
+    print("[2/4] tables")
     run([PY, "scripts/report_tables.py", "--root", str(out)], log=out / "tables.log")
-    print("[4/5] figures")
+    print("[3/4] figures")
     run([PY, "scripts/plot_snapshots.py", "--out", str(out / "figures")], log=out / "figures.log")
-    print("[5/5] GIFs")
+    print("[4/4] GIFs")
     (out / "gifs").mkdir(exist_ok=True)
     for name, args in GIFS:
         run([PY, "scripts/render_episode.py", *args, "--setting", "mixed", "--follower", "--skip", "2",

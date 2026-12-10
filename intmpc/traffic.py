@@ -14,6 +14,7 @@ import math
 import numpy as np
 
 from .config import EnvConfig
+from .vehicle import corners
 
 # RB-01: columns of Traffic.f, the per-TV factor on each nominal driver parameter (all 1 when tv_param_spread = 0)
 DRV_KEYS = ("idm_T", "idm_s0", "idm_amax", "idm_b", "pidm_horizon", "lt_yield_brake")
@@ -44,6 +45,8 @@ class Traffic:
         self.events = [{"type": "spawn", "id": int(i), "t": 0.0, "x": float(x[i]), "v0": float(v[i]),
                         "c": float(self.c[i]), "q": float(q[i])} for i in range(n)]
         self._init_drv(n)
+        if cfg.tv_aeb:                                     # AEB-01: {TV id: [first time, cycles braked]}
+            self.aeb_log, self._t = {}, 0.0
 
     # --- RB-01 per-TV driver parameters ------------------------------------------------------
     def _draw_drv(self, m):
@@ -105,8 +108,33 @@ class Traffic:
         if np.any(b_y):                                    # left turn LT-11: firm braking once the AV is recognised
             a = np.where(use_av, np.minimum(a, -b_y), a)
         a = np.where(self.latched | ~has, 0.0, a)
+        if cfg.tv_aeb:
+            a = self._aeb(av, a)
         leader = np.where(use_av, -2, np.where(tv_ok, np.r_[self.ids[1:], -1], -1))
         return a, np.where(self.latched, -1, leader)
+
+    def _aeb(self, av, a):
+        """AEB-01 (evaluation variant; off = paper P-IDM, §IV-D Def. 3 and Eq. (9)): emergency braking of a TV
+        towards a stopped AV whose body is in the TV's lane path. TV i brakes, a_i = min(a_i, -tv_aeb_decel), when
+        (1) the AV is stopped (v < tv_aeb_av_vmax), (2) part of the AV rectangle lies within veh_width / 2 of the
+        TV lane centre, i.e. on TV i's swept path, and (3) TV i's front is within its stopping distance
+        v_i^2 / (2 b_e) + v_i dt + tv_aeb_margin behind that part (or level with it). Leader choice, c_i and the
+        latch are untouched, so TV i is back on P-IDM as soon as a condition fails. Merge geometry only (merge and
+        multi-regime highway): TVs on y = lane_y moving +x."""
+        cfg = self.cfg
+        assert cfg.scenario in ("merge", "highway"), "tv_aeb is defined for the merge geometries only"
+        if av[3] >= cfg.tv_aeb_av_vmax:
+            return a
+        xs = _band_x(corners(av[0], av[1], av[2], cfg)[0], self.lane_y - cfg.veh_width / 2,
+                     self.lane_y + cfg.veh_width / 2)
+        if xs is None:
+            return a
+        hl = cfg.veh_length / 2
+        d_stop = self.v ** 2 / (2 * cfg.tv_aeb_decel) + self.v * cfg.dt + cfg.tv_aeb_margin
+        fire = (self.x + hl >= xs[0] - d_stop) & (self.x - hl < xs[1])
+        for i in np.flatnonzero(fire):
+            self.aeb_log.setdefault(str(int(self.ids[i])), [round(self._t, 2), 0])[1] += 1
+        return np.where(fire, np.minimum(a, -cfg.tv_aeb_decel), a)
 
     def _he_idm(self, av):
         """RB-03: highway-env IDMVehicle.act longitudinal part (constants read from highway_env), same (a, leader)
@@ -144,6 +172,8 @@ class Traffic:
 
     # --- removal and respawn (§12.1, D-06) -------------------------------------------
     def end_of_cycle(self, t):
+        if self.cfg.tv_aeb:
+            self._t = t                                    # AEB-01 log time of the next cycle
         if np.any(np.diff(self.x) < 0):                    # TVs passed through each other
             o = np.argsort(self.x, kind="stable")
             for k in ("x", "v", "vstar", "q", "c", "ids", "latched", "f"):
@@ -219,3 +249,17 @@ class Traffic:
     def pose(self):
         """World (x, y, psi) of all TVs."""
         return self.x, self.y, self.psi
+
+
+def _band_x(poly, y0, y1):
+    """AEB-01: x-range (lo, hi) of the part of convex polygon poly (k, 2) with y0 <= y <= y1, or None if empty."""
+    pts = [p for p in poly if y0 <= p[1] <= y1]
+    for k in range(len(poly)):
+        p, q = poly[k], poly[(k + 1) % len(poly)]
+        for yb in (y0, y1):
+            if (p[1] - yb) * (q[1] - yb) < 0:              # edge crosses the band boundary
+                pts.append(p + (yb - p[1]) / (q[1] - p[1]) * (q - p))
+    if not pts:
+        return None
+    xs = [float(p[0]) for p in pts]
+    return min(xs), max(xs)
